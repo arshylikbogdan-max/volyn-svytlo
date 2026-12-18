@@ -557,4 +557,28 @@ def main() -> None:
                 "date": today_date,
                 "label": "Сьогодні",
                 "available": today_queues is not None,
-                "queues": today_queues if today
+                "queues": today_queues if today_queues is not None else empty_queues(),
+            },
+            "tomorrow": {
+                "date": tomorrow_date,
+                "label": "Завтра",
+                "available": tomorrow_queues is not None,
+                "queues": tomorrow_queues if tomorrow_queues is not None else empty_queues(),
+            },
+        },
+    }
+
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if existing and payload_fingerprint(existing) == payload_fingerprint(result):
+        print("[INFO] Змін у графіку немає — файл data/schedule.json залишено без змін.")
+        return
+
+    OUTPUT_PATH.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"[INFO] Збережено оновлений графік у {OUTPUT_PATH} (today_available={today_queues is not None}, tomorrow_available={tomorrow_queues is not None})")
+
+
+if __name__ == "__main__":
+    main()
