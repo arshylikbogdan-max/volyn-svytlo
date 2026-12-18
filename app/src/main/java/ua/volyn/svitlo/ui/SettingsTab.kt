@@ -70,6 +70,7 @@ fun SettingsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. Мої підчерги
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -178,6 +179,7 @@ fun SettingsTab(
             }
         }
 
+        // 2. Сповіщення + Батарея + Закріплений таймер
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -192,7 +194,7 @@ fun SettingsTab(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Сповіщення",
+                        text = "Сповіщення та розумні нагадування",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -232,10 +234,50 @@ fun SettingsTab(
                         onCheckedChange = { onUpdateSettings(settings.copy(notifyBeforeOn = it)) }
                     )
                     ToggleRow(
-                        title = "Коли графік оновився",
+                        title = "Коли графік оновився (Було / Стало)",
                         checked = settings.notifyOnUpdate,
                         onCheckedChange = { onUpdateSettings(settings.copy(notifyOnUpdate = it)) }
                     )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    ToggleRow(
+                        title = "Закріплене сповіщення з живим таймером",
+                        checked = settings.persistentNotificationEnabled,
+                        onCheckedChange = {
+                            onUpdateSettings(settings.copy(persistentNotificationEnabled = it))
+                        }
+                    )
+                    Text(
+                        text = "Тихе постійне сповіщення на екрані блокування й у шторці зі зворотним відліком.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    ToggleRow(
+                        title = "Нагадувати зарядити телефон перед вимкненням",
+                        checked = settings.batteryAlertEnabled,
+                        onCheckedChange = { onUpdateSettings(settings.copy(batteryAlertEnabled = it)) }
+                    )
+
+                    if (settings.batteryAlertEnabled) {
+                        Text(
+                            text = "Поріг заряду для попередження:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(30, 40, 50, 60).forEach { pct ->
+                                FilterChip(
+                                    selected = settings.batteryThresholdPercent == pct,
+                                    onClick = { onUpdateSettings(settings.copy(batteryThresholdPercent = pct)) },
+                                    label = { Text("$pct%") }
+                                )
+                            }
+                        }
+                    }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -283,6 +325,35 @@ fun SettingsTab(
             }
         }
 
+        // 3. Підказка про 4 віджети і плитку швидких налаштувань
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Віджети та шторка Android",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "• У меню віджетів Android доступно 4 варіанти: «Картка з таймером (4×2)», «Шкала 24 год + Таймер», «Компактний статус (2×2)» та «Мульти-підчерги».\n• Для кожного віджета можна обрати свою підчергу та стиль фону (темний, світлий, системний, прозоре скло).\n• У шторці швидких налаштувань (біля Wi-Fi) можна додати плитку «Волинь Світло».",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 4. Тема оформлення
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -314,6 +385,7 @@ fun SettingsTab(
             }
         }
 
+        // 5. Джерело JSON (GitHub)
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -333,7 +405,7 @@ fun SettingsTab(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "При збірці через GitHub Actions підставляється автоматично. Можна змінити вручну без перезбірки APK.",
+                        text = "При збірці через GitHub Actions підставляється автоматично. Версія додатка: ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -455,7 +527,7 @@ fun AddQueueDialog(
                         onValueChange = { labelText = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Назва (наприклад: Дім, Навчання)") }
+                        label = { Text("Назва (наприклад: Дім, Школа)") }
                     )
                 }
             }

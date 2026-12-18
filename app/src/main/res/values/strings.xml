@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">Волинь Світло</string>
-    <string name="widget_description">Статус світла та таймер до наступної зміни (Волиньобленерго)</string>
+    <string name="widget_config_title">Налаштування віджета</string>
+    <string name="widget_compact_label">Компактний статус (2×2)</string>
+    <string name="widget_compact_desc">Компактна картка статусу світла та таймер до зміни</string>
+    <string name="widget_hero_label">Картка з таймером (4×2)</string>
+    <string name="widget_hero_desc">Точна копія головної картки додатка з живим зворотним відліком</string>
+    <string name="widget_timeline_label">Шкала 24 год + Таймер (4×2)</string>
+    <string name="widget_timeline_desc">Кольорова 24-годинна шкала відключень і зворотний відлік</string>
+    <string name="widget_multi_label">Мульти-підчерги (4×2)</string>
+    <string name="widget_multi_desc">Статус одразу 2–3 збережених підчерг в одному віджеті</string>
 </resources>

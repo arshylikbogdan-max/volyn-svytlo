@@ -1,0 +1,7 @@
+<resources>
+    <color name="widget_sys_bg">#F2FFFFFF</color>
+    <color name="widget_sys_stroke">#1A0F172A</color>
+    <color name="widget_sys_pill">#F1F5F9</color>
+    <color name="widget_sys_text_primary">#0F172A</color>
+    <color name="widget_sys_text_secondary">#475569</color>
+</resources>

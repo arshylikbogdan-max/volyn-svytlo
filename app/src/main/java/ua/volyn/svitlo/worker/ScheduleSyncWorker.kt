@@ -13,7 +13,8 @@ import androidx.work.WorkerParameters
 import ua.volyn.svitlo.data.ScheduleCalculator
 import ua.volyn.svitlo.data.ScheduleRepository
 import ua.volyn.svitlo.notifications.NotificationHelper
-import ua.volyn.svitlo.widget.SvitloWidgetProvider
+import ua.volyn.svitlo.tile.SvitloTileService
+import ua.volyn.svitlo.widget.WidgetUpdateManager
 import java.util.concurrent.TimeUnit
 
 class ScheduleSyncWorker(
@@ -26,13 +27,17 @@ class ScheduleSyncWorker(
         val settings = repo.loadSettings()
         val fetchOutcome = repo.fetchLatestSchedule()
 
-        val schedule = fetchOutcome.getOrNull()?.schedule ?: repo.loadCachedSchedule()
-        val changed = fetchOutcome.getOrNull()?.changed == true
+        val fetched = fetchOutcome.getOrNull()
+        val schedule = fetched?.schedule ?: repo.loadCachedSchedule()
+        val changed = fetched?.changed == true
+        val diffSummary = fetched?.diffSummary
 
         if (changed && settings.notifyOnUpdate &&
             !ScheduleCalculator.isQuietTime(ScheduleCalculator.nowKyiv(), settings)
         ) {
-            val extra = if (schedule.tomorrow.available) {
+            val bodyText = if (!diffSummary.isNullOrBlank()) {
+                diffSummary
+            } else if (schedule.tomorrow.available) {
                 "Доступний оновлений графік (включно з даними на завтра)."
             } else {
                 "Волиньобленерго оновило графік відключень на сьогодні."
@@ -41,13 +46,16 @@ class ScheduleSyncWorker(
                 context = applicationContext,
                 channelId = NotificationHelper.CHANNEL_UPDATES,
                 title = "🔄 Графік відключень оновлено",
-                body = extra,
+                body = bodyText,
                 notificationId = 1001
             )
         }
 
         NotificationHelper.scheduleUpcomingAlarms(applicationContext, schedule, settings)
-        SvitloWidgetProvider.updateAllWidgets(applicationContext)
+        NotificationHelper.updatePersistentNotification(applicationContext, schedule, settings)
+        NotificationHelper.checkProactiveBatteryWarning(applicationContext, schedule, settings, repo)
+        WidgetUpdateManager.updateAllWidgets(applicationContext)
+        SvitloTileService.requestTileUpdate(applicationContext)
 
         return if (fetchOutcome.isSuccess) Result.success() else Result.retry()
     }

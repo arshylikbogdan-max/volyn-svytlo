@@ -33,6 +33,25 @@ object ScheduleCalculator {
         return result
     }
 
+    fun extractPowerOnWindows(slots: List<Int>): List<OutageInterval> {
+        if (slots.size < 48) return emptyList()
+        val result = mutableListOf<OutageInterval>()
+        var idx = 0
+        while (idx < 48) {
+            val state = SlotState.fromCode(slots[idx])
+            if (state == SlotState.ON) {
+                val start = idx
+                while (idx < 48 && SlotState.fromCode(slots[idx]) == SlotState.ON) {
+                    idx++
+                }
+                result.add(OutageInterval(startSlot = start, endSlot = idx, state = SlotState.ON))
+            } else {
+                idx++
+            }
+        }
+        return result
+    }
+
     fun calculateLiveStatus(
         schedule: ScheduleData,
         queueCode: String,
@@ -95,9 +114,46 @@ object ScheduleCalculator {
             offHoursTomorrow = offTomorrow,
             intervalsToday = extractIntervals(todaySlots),
             intervalsTomorrow = extractIntervals(tomorrowSlots),
+            onWindowsToday = extractPowerOnWindows(todaySlots),
+            onWindowsTomorrow = extractPowerOnWindows(tomorrowSlots),
             todaySlots = todaySlots,
             tomorrowSlots = tomorrowSlots
         )
+    }
+
+    fun computeScheduleDiff(
+        oldSchedule: ScheduleData?,
+        newSchedule: ScheduleData,
+        savedQueues: List<SavedQueue>
+    ): String? {
+        if (oldSchedule == null) return null
+        val lines = mutableListOf<String>()
+
+        fun compareDay(oldDay: DaySchedule, newDay: DaySchedule, dayTitle: String) {
+            if (!newDay.available) return
+            if (oldDay.date != newDay.date || !oldDay.available) {
+                if (dayTitle == "завтра") {
+                    lines.add("З'явився графік на завтра (${formatDateUk(newDay.date).take(5)})")
+                }
+                return
+            }
+            savedQueues.forEach { q ->
+                val oldSlots = oldDay.queues[q.code] ?: List(48) { 0 }
+                val newSlots = newDay.queues[q.code] ?: List(48) { 0 }
+                if (oldSlots != newSlots) {
+                    val oldIntervals = extractIntervals(oldSlots)
+                    val newIntervals = extractIntervals(newSlots)
+                    val oldStr = if (oldIntervals.isEmpty()) "без відкл." else oldIntervals.joinToString(", ") { it.formattedRange() }
+                    val newStr = if (newIntervals.isEmpty()) "без відкл." else newIntervals.joinToString(", ") { it.formattedRange() }
+                    lines.add("${q.label} (${q.code}) на $dayTitle:\nБуло: $oldStr\nСтало: $newStr")
+                }
+            }
+        }
+
+        compareDay(oldSchedule.today, newSchedule.today, "сьогодні")
+        compareDay(oldSchedule.tomorrow, newSchedule.tomorrow, "завтра")
+
+        return if (lines.isEmpty()) null else lines.joinToString("\n\n")
     }
 
     fun formatCountdown(millisRemaining: Long): String {
@@ -149,6 +205,12 @@ object ScheduleCalculator {
         if (epochMillis <= 0L) return "ще не оновлювалося"
         val dt = Instant.ofEpochMilli(epochMillis).atZone(KYIV_ZONE)
         return dt.format(DateTimeFormatter.ofPattern("HH:mm (dd.MM)"))
+    }
+
+    fun formatShortTime(epochMillis: Long): String {
+        if (epochMillis <= 0L) return "—"
+        val dt = Instant.ofEpochMilli(epochMillis).atZone(KYIV_ZONE)
+        return dt.format(DateTimeFormatter.ofPattern("HH:mm"))
     }
 
     fun isQuietTime(now: ZonedDateTime, settings: AppSettings): Boolean {

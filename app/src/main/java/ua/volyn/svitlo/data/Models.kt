@@ -66,7 +66,15 @@ data class AppSettings(
     val quietHoursEnabled: Boolean = true,
     val quietStartHour: Int = 23,
     val quietEndHour: Int = 7,
-    val themeMode: Int = 0
+    val themeMode: Int = 0,
+    val batteryAlertEnabled: Boolean = true,
+    val batteryThresholdPercent: Int = 40,
+    val persistentNotificationEnabled: Boolean = false
+)
+
+data class WidgetConfig(
+    val queueCode: String = "", // порожній рядок = активна підчерга в додатку
+    val style: Int = 0          // 0=Темна, 1=Світла, 2=Системна, 3=Напівпрозоре скло
 )
 
 data class OutageInterval(
@@ -103,6 +111,8 @@ data class LiveQueueStatus(
     val offHoursTomorrow: Double,
     val intervalsToday: List<OutageInterval>,
     val intervalsTomorrow: List<OutageInterval>,
+    val onWindowsToday: List<OutageInterval>,
+    val onWindowsTomorrow: List<OutageInterval>,
     val todaySlots: List<Int>,
     val tomorrowSlots: List<Int>
 )
@@ -110,6 +120,7 @@ data class LiveQueueStatus(
 data class FetchResult(
     val schedule: ScheduleData,
     val changed: Boolean,
+    val diffSummary: String?,
     val fromCache: Boolean
 )
 

@@ -80,7 +80,7 @@ fun OfficialImageTab(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Тут підвантажуються оригінальні зображення прямо зі сторінки energy.volyn.ua. Зображення можна наближати двома пальцями.",
+                        text = "Тут підвантажуються оригінальні зображення графіків. Зображення можна наближати двома пальцями.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -120,7 +120,7 @@ fun OfficialImageTab(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Можливо, парсер ще не запускався або на сторінці сайту зараз немає PNG-графіка. Ви завжди можете відкрити сайт кнопкою вище.",
+                            text = "Щойно парсер знайде офіційне зображення графіка, воно автоматично з'явиться тут.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

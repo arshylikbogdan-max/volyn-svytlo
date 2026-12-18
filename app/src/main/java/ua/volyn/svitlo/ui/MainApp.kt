@@ -43,8 +43,9 @@ import ua.volyn.svitlo.data.AppSettings
 import ua.volyn.svitlo.data.ScheduleCalculator
 import ua.volyn.svitlo.data.ScheduleRepository
 import ua.volyn.svitlo.notifications.NotificationHelper
+import ua.volyn.svitlo.tile.SvitloTileService
 import ua.volyn.svitlo.ui.theme.VolynSvitloTheme
-import ua.volyn.svitlo.widget.SvitloWidgetProvider
+import ua.volyn.svitlo.widget.WidgetUpdateManager
 
 @Composable
 fun MainApp(
@@ -59,6 +60,7 @@ fun MainApp(
     var settings by remember { mutableStateOf(repository.loadSettings()) }
     var schedule by remember { mutableStateOf(repository.loadCachedSchedule()) }
     var lastSyncMillis by remember { mutableLongStateOf(repository.getLastSyncMillis()) }
+    var lastDiffText by remember { mutableStateOf(repository.getLastDiffText()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isOfflineMode by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -73,9 +75,13 @@ fun MainApp(
             if (fetched != null) {
                 schedule = fetched.schedule
                 lastSyncMillis = repository.getLastSyncMillis()
+                lastDiffText = repository.getLastDiffText()
                 isOfflineMode = false
                 NotificationHelper.scheduleUpcomingAlarms(context, fetched.schedule, settings)
-                SvitloWidgetProvider.updateAllWidgets(context)
+                NotificationHelper.updatePersistentNotification(context, fetched.schedule, settings)
+                NotificationHelper.checkProactiveBatteryWarning(context, fetched.schedule, settings, repository)
+                WidgetUpdateManager.updateAllWidgets(context)
+                SvitloTileService.requestTileUpdate(context)
             } else {
                 isOfflineMode = true
                 if (showToastOnError) {
@@ -90,7 +96,9 @@ fun MainApp(
         settings = updated
         repository.saveSettings(updated)
         NotificationHelper.scheduleUpcomingAlarms(context, schedule, updated)
-        SvitloWidgetProvider.updateAllWidgets(context)
+        NotificationHelper.updatePersistentNotification(context, schedule, updated)
+        WidgetUpdateManager.updateAllWidgets(context)
+        SvitloTileService.requestTileUpdate(context)
     }
 
     LaunchedEffect(Unit) {
@@ -177,7 +185,14 @@ fun MainApp(
                         status = liveStatus,
                         nowEpochMillis = nowEpochMillis,
                         lastSyncMillis = lastSyncMillis,
+                        isRefreshing = isRefreshing,
                         isOfflineMode = isOfflineMode,
+                        lastDiffText = lastDiffText,
+                        onDismissDiff = {
+                            repository.clearLastDiff()
+                            lastDiffText = null
+                        },
+                        onRefresh = { refreshSchedule(showToastOnError = true) },
                         onSelectQueue = { code ->
                             applySettings(settings.copy(selectedQueueCode = code))
                         },
@@ -222,7 +237,7 @@ fun MainApp(
                                     context = context,
                                     channelId = NotificationHelper.CHANNEL_ALERTS,
                                     title = "⚡ Тестове сповіщення",
-                                    body = "Сповіщення Волинь Світло працюють коректно!",
+                                    body = "Сповіщення Волинь Світло v${BuildConfig.VERSION_NAME} працюють коректно!",
                                     notificationId = 9999
                                 )
                             }

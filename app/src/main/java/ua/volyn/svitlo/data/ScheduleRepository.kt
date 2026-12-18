@@ -54,7 +54,10 @@ class ScheduleRepository(context: Context) {
             quietHoursEnabled = prefs.getBoolean(KEY_QUIET_ENABLED, true),
             quietStartHour = prefs.getInt(KEY_QUIET_START, 23),
             quietEndHour = prefs.getInt(KEY_QUIET_END, 7),
-            themeMode = prefs.getInt(KEY_THEME_MODE, 0)
+            themeMode = prefs.getInt(KEY_THEME_MODE, 0),
+            batteryAlertEnabled = prefs.getBoolean(KEY_BATTERY_ALERT_ENABLED, true),
+            batteryThresholdPercent = prefs.getInt(KEY_BATTERY_THRESHOLD, 40),
+            persistentNotificationEnabled = prefs.getBoolean(KEY_PERSISTENT_NOTIF, false)
         )
     }
 
@@ -79,7 +82,47 @@ class ScheduleRepository(context: Context) {
             .putInt(KEY_QUIET_START, settings.quietStartHour)
             .putInt(KEY_QUIET_END, settings.quietEndHour)
             .putInt(KEY_THEME_MODE, settings.themeMode)
+            .putBoolean(KEY_BATTERY_ALERT_ENABLED, settings.batteryAlertEnabled)
+            .putInt(KEY_BATTERY_THRESHOLD, settings.batteryThresholdPercent)
+            .putBoolean(KEY_PERSISTENT_NOTIF, settings.persistentNotificationEnabled)
             .apply()
+    }
+
+    fun loadWidgetConfig(appWidgetId: Int): WidgetConfig {
+        val qCode = prefs.getString("${KEY_WIDGET_QUEUE_PREFIX}$appWidgetId", "") ?: ""
+        val style = prefs.getInt("${KEY_WIDGET_STYLE_PREFIX}$appWidgetId", 0)
+        return WidgetConfig(queueCode = qCode, style = style)
+    }
+
+    fun saveWidgetConfig(appWidgetId: Int, config: WidgetConfig) {
+        prefs.edit()
+            .putString("${KEY_WIDGET_QUEUE_PREFIX}$appWidgetId", config.queueCode)
+            .putInt("${KEY_WIDGET_STYLE_PREFIX}$appWidgetId", config.style)
+            .apply()
+    }
+
+    fun deleteWidgetConfig(appWidgetId: Int) {
+        prefs.edit()
+            .remove("${KEY_WIDGET_QUEUE_PREFIX}$appWidgetId")
+            .remove("${KEY_WIDGET_STYLE_PREFIX}$appWidgetId")
+            .apply()
+    }
+
+    fun getLastDiffText(): String? = prefs.getString(KEY_LAST_DIFF_TEXT, null)?.takeIf { it.isNotBlank() }
+
+    fun getLastDiffMillis(): Long = prefs.getLong(KEY_LAST_DIFF_MILLIS, 0L)
+
+    fun clearLastDiff() {
+        prefs.edit()
+            .remove(KEY_LAST_DIFF_TEXT)
+            .remove(KEY_LAST_DIFF_MILLIS)
+            .apply()
+    }
+
+    fun getLastBatteryAlertKey(): String = prefs.getString(KEY_LAST_BATTERY_ALERT, "") ?: ""
+
+    fun setLastBatteryAlertKey(key: String) {
+        prefs.edit().putString(KEY_LAST_BATTERY_ALERT, key).apply()
     }
 
     fun getLastSyncMillis(): Long = prefs.getLong(KEY_LAST_SYNC_MILLIS, 0L)
@@ -106,6 +149,10 @@ class ScheduleRepository(context: Context) {
         }
 
         try {
+            val previousSchedule = prefs.getString(KEY_CACHED_JSON, null)?.let {
+                try { parseScheduleJson(it) } catch (_: Exception) { null }
+            }
+
             val cacheBuster = if (targetUrl.contains("?")) "&" else "?"
             val finalUrl = "${targetUrl}${cacheBuster}t=${System.currentTimeMillis()}"
             val connection = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
@@ -113,7 +160,7 @@ class ScheduleRepository(context: Context) {
                 readTimeout = 15_000
                 requestMethod = "GET"
                 setRequestProperty("Cache-Control", "no-cache")
-                setRequestProperty("User-Agent", "VolynSvitlo-Android/1.0")
+                setRequestProperty("User-Agent", "VolynSvitlo-Android/1.1")
             }
 
             val code = connection.responseCode
@@ -134,13 +181,31 @@ class ScheduleRepository(context: Context) {
             val oldHash = prefs.getString(KEY_SCHEDULE_HASH, null)
             val changed = oldHash != null && oldHash != newHash
 
-            prefs.edit()
+            val diffSummary = if (changed) {
+                ScheduleCalculator.computeScheduleDiff(previousSchedule, parsed, settings.savedQueues)
+            } else {
+                null
+            }
+
+            val editor = prefs.edit()
                 .putString(KEY_CACHED_JSON, body)
                 .putString(KEY_SCHEDULE_HASH, newHash)
                 .putLong(KEY_LAST_SYNC_MILLIS, System.currentTimeMillis())
-                .apply()
 
-            Result.success(FetchResult(schedule = parsed, changed = changed, fromCache = false))
+            if (!diffSummary.isNullOrBlank()) {
+                editor.putString(KEY_LAST_DIFF_TEXT, diffSummary)
+                editor.putLong(KEY_LAST_DIFF_MILLIS, System.currentTimeMillis())
+            }
+            editor.apply()
+
+            Result.success(
+                FetchResult(
+                    schedule = parsed,
+                    changed = changed,
+                    diffSummary = diffSummary,
+                    fromCache = false
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -310,8 +375,16 @@ class ScheduleRepository(context: Context) {
         private const val KEY_QUIET_START = "quiet_start_hour"
         private const val KEY_QUIET_END = "quiet_end_hour"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_BATTERY_ALERT_ENABLED = "battery_alert_enabled"
+        private const val KEY_BATTERY_THRESHOLD = "battery_threshold"
+        private const val KEY_PERSISTENT_NOTIF = "persistent_notif_enabled"
         private const val KEY_CACHED_JSON = "cached_schedule_json"
         private const val KEY_SCHEDULE_HASH = "cached_schedule_hash"
         private const val KEY_LAST_SYNC_MILLIS = "last_sync_millis"
+        private const val KEY_LAST_DIFF_TEXT = "last_diff_text"
+        private const val KEY_LAST_DIFF_MILLIS = "last_diff_millis"
+        private const val KEY_LAST_BATTERY_ALERT = "last_battery_alert_key"
+        private const val KEY_WIDGET_QUEUE_PREFIX = "widget_queue_"
+        private const val KEY_WIDGET_STYLE_PREFIX = "widget_style_"
     }
 }
