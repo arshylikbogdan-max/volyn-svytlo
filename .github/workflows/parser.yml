@@ -1,0 +1,44 @@
+name: Update Volyn Schedule
+
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'parser/**'
+
+permissions:
+  contents: write
+
+jobs:
+  update-schedule:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install parser dependencies
+        run: pip install -r parser/requirements.txt
+
+      - name: Fetch Volynoblenergo schedule
+        run: python parser/fetch_schedule.py
+
+      - name: Commit updated schedule
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet data/schedule.json; then
+            git add data/schedule.json
+            git commit -m "chore: оновлено графік відключень Волиньобленерго"
+            git push
+          else
+            echo "Графік не змінився — коміт не потрібен."
+          fi
