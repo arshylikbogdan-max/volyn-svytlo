@@ -1,0 +1,1368 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Волинь Світло" />
+  <meta name="theme-color" content="#0b1120" id="themeColorMeta" />
+  <title>Волинь Світло</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="icon-192.png" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #131b2c;
+      --surface-2: #1c263b;
+      --pill: #0d1424;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #facc15;
+      --on: #22c55e;
+      --off: #ef4444;
+      --maybe: #f59e0b;
+      --tabbar: rgba(15, 23, 42, 0.86);
+      --radius: 22px;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --surface-2: #e2e8f0;
+      --pill: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.09);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #ca8a04;
+      --tabbar: rgba(255, 255, 255, 0.88);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100dvh;
+      overscroll-behavior-y: contain;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding: calc(var(--safe-top) + 12px) 16px 12px;
+      background: var(--tabbar);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .topbar h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+    .icon-btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 18px;
+    }
+    .icon-btn:active { transform: scale(0.95); }
+    .spinning { animation: spin 0.9s linear infinite; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+    .container {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 14px 16px calc(92px + var(--safe-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .chips-row {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+    }
+    .chips-row::-webkit-scrollbar { display: none; }
+    .chip {
+      flex: 0 0 auto;
+      padding: 8px 14px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .chip.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: transparent;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .queue-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      flex: 0 0 auto;
+    }
+    .offline-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--pill);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .hero-main {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .status-circle {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 26px;
+      flex: 0 0 auto;
+    }
+    .hero-title {
+      font-size: 24px;
+      font-weight: 800;
+      line-height: 1.15;
+    }
+    .hero-sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .timer-pill {
+      background: var(--pill);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .timer-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .timer-value {
+      font-size: 26px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.5px;
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 14px;
+    }
+    .metric-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .metric-val { font-size: 20px; font-weight: 800; }
+
+    .controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .timeline-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .card-title { font-size: 15px; font-weight: 700; margin: 0; }
+    .hint { font-size: 12px; color: var(--muted); }
+    .bar-48 {
+      display: grid;
+      grid-template-columns: repeat(48, 1fr);
+      gap: 1.5px;
+      height: 30px;
+      border-radius: 9px;
+      overflow: hidden;
+    }
+    .bar-48.mini { height: 14px; border-radius: 5px; }
+    .slot {
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+    .slot.on { background: var(--on); }
+    .slot.off { background: var(--off); }
+    .slot.maybe { background: var(--maybe); }
+    .slot.unk { background: rgba(148, 163, 184, 0.25); }
+    .slot.now { outline: 2px solid #ffffff; outline-offset: -2px; position: relative; z-index: 2; }
+    .slot.sel { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 3; }
+
+    .marks {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .legend {
+      display: flex;
+      gap: 14px;
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .inspect-box {
+      margin-top: 10px;
+      background: var(--pill);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .interval-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-top: 1px solid var(--border);
+    }
+    .interval-row:first-of-type { border-top: none; padding-top: 4px; }
+    .interval-left { display: flex; align-items: center; gap: 10px; }
+    .interval-time { font-size: 16px; font-weight: 700; }
+    .interval-sub { font-size: 12px; color: var(--muted); }
+    .dur-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .comp-item {
+      padding: 8px 0;
+      cursor: pointer;
+    }
+    .comp-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      margin-bottom: 5px;
+    }
+    .diff-card {
+      background: rgba(250, 204, 21, 0.14);
+      border: 1px solid rgba(250, 204, 21, 0.38);
+      border-radius: 18px;
+      padding: 14px;
+    }
+    .diff-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      font-size: 14px;
+      margin-bottom: 6px;
+    }
+    .diff-body {
+      font-size: 12px;
+      white-space: pre-line;
+      line-height: 1.45;
+      color: var(--text);
+    }
+    .meta-card {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.65;
+    }
+    .btn {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 14px;
+      border: none;
+      background: var(--text);
+      color: var(--bg);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-row { display: flex; gap: 8px; margin-top: 10px; }
+    .input {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--pill);
+      color: var(--text);
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    .official-img {
+      width: 100%;
+      border-radius: 12px;
+      display: block;
+      margin-top: 10px;
+      cursor: zoom-in;
+    }
+    .list-manage-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0;
+      border-top: 1px solid var(--border);
+    }
+    .list-manage-row:first-of-type { border-top: none; }
+    .del-btn {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--off);
+      border: none;
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      background: var(--pill);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-top: 8px;
+      word-break: break-all;
+      color: var(--text);
+    }
+    .tabbar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 40;
+      background: var(--tabbar);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border-top: 1px solid var(--border);
+      padding: 8px 12px calc(8px + var(--safe-bottom));
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 0;
+      cursor: pointer;
+    }
+    .tab-btn.active { color: var(--text); }
+    .tab-icon { font-size: 20px; line-height: 1; }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: calc(86px + var(--safe-bottom));
+      transform: translateX(-50%);
+      background: #1e293b;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.35);
+      z-index: 100;
+      display: none;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      z-index: 90;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 18px;
+      width: 100%;
+      max-width: 420px;
+      max-height: 85dvh;
+      overflow-y: auto;
+    }
+    .grid-12 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.94);
+      z-index: 120;
+      display: none;
+      flex-direction: column;
+      padding: calc(var(--safe-top) + 10px) 12px calc(var(--safe-bottom) + 12px);
+    }
+    .lightbox-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      color: #fff;
+    }
+    .lightbox-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .lightbox img {
+      max-width: 100%;
+      border-radius: 8px;
+      transition: transform 0.15s ease;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="topTitle">Волинь Світло</h1>
+    <button class="icon-btn" id="refreshBtn" title="Оновити">↻</button>
+  </header>
+
+  <main class="container" id="tabSchedule"></main>
+  <main class="container hidden" id="tabOfficial"></main>
+  <main class="container hidden" id="tabSettings"></main>
+
+  <nav class="tabbar">
+    <button class="tab-btn active" data-tab="schedule">
+      <span class="tab-icon">⚡</span>
+      <span>Графік</span>
+    </button>
+    <button class="tab-btn" data-tab="official">
+      <span class="tab-icon">🖼️</span>
+      <span>Офіційно</span>
+    </button>
+    <button class="tab-btn" data-tab="settings">
+      <span class="tab-icon">⚙️</span>
+      <span>Налаштування</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="modal-backdrop" id="addQueueModal">
+    <div class="modal-card">
+      <h3 style="margin:0 0 6px;">Додати підчергу</h3>
+      <div class="hint">Оберіть підчергу Волиньобленерго:</div>
+      <div class="grid-12" id="modalQueueGrid"></div>
+      <input class="input" id="modalQueueLabel" placeholder="Назва (наприклад: Дім, Школа)" />
+      <div class="btn-row">
+        <button class="btn btn-secondary" id="modalCancelBtn">Скасувати</button>
+        <button class="btn" id="modalConfirmBtn">Додати</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="lightbox" id="lightbox">
+    <div class="lightbox-top">
+      <div style="display:flex;gap:8px;">
+        <button class="icon-btn" id="zoomOutBtn">−</button>
+        <button class="icon-btn" id="zoomInBtn">+</button>
+      </div>
+      <button class="icon-btn" id="closeLightboxBtn">✕</button>
+    </div>
+    <div class="lightbox-scroll">
+      <img id="lightboxImg" alt="Офіційний графік" />
+    </div>
+  </div>
+
+<script>
+(function () {
+  const ALL_SUBQUEUES = ['1.1','1.2','2.1','2.2','3.1','3.2','4.1','4.2','5.1','5.2','6.1','6.2'];
+  const DEFAULT_REPO = 'arshylikbogdan-max/volyn-svytlo';
+  const OFFICIAL_SITE = 'https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/hrafik-vidkliuchen/#gsc.tab=0';
+
+  function detectDefaultJsonUrl() {
+    try {
+      const host = location.hostname || '';
+      if (host.endsWith('.github.io')) {
+        const user = host.replace('.github.io', '');
+        const seg = (location.pathname || '').split('/').filter(Boolean)[0];
+        if (user && seg) {
+          return 'https://raw.githubusercontent.com/' + user + '/' + seg + '/main/data/schedule.json';
+        }
+      }
+    } catch (_) {}
+    return 'https://raw.githubusercontent.com/' + DEFAULT_REPO + '/main/data/schedule.json';
+  }
+
+  const STORAGE_SETTINGS = 'vs_ios_settings_v1';
+  const STORAGE_CACHE = 'vs_ios_schedule_v1';
+  const STORAGE_SYNC = 'vs_ios_sync_v1';
+  const STORAGE_DIFF = 'vs_ios_diff_v1';
+
+  let settings = loadSettings();
+  let schedule = loadCachedSchedule();
+  let lastSync = Number(localStorage.getItem(STORAGE_SYNC) || '0');
+  let lastDiff = localStorage.getItem(STORAGE_DIFF) || '';
+  let currentTab = 'schedule';
+  let selectedDay = 'today';
+  let showPowerOn = false;
+  let inspectedSlot = null;
+  let isOffline = false;
+  let isRefreshing = false;
+  let modalChosenCode = null;
+  let lightboxScale = 1;
+
+  function loadSettings() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_SETTINGS) || 'null');
+      if (parsed && Array.isArray(parsed.savedQueues) && parsed.savedQueues.length > 0) {
+        return {
+          dataUrl: parsed.dataUrl || detectDefaultJsonUrl(),
+          savedQueues: parsed.savedQueues,
+          selectedQueueCode: parsed.selectedQueueCode || parsed.savedQueues[0].code,
+          theme: parsed.theme || 'system',
+          ntfyTopic: parsed.ntfyTopic || ''
+        };
+      }
+    } catch (_) {}
+    return {
+      dataUrl: detectDefaultJsonUrl(),
+      savedQueues: [
+        { code: '3.2', label: 'Дім' },
+        { code: '5.1', label: 'Школа' }
+      ],
+      selectedQueueCode: '3.2',
+      theme: 'system',
+      ntfyTopic: ''
+    };
+  }
+
+  function saveSettings() {
+    localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(settings));
+    applyTheme();
+  }
+
+  function applyTheme() {
+    let mode = settings.theme;
+    if (mode === 'system') {
+      mode = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+    document.documentElement.setAttribute('data-theme', mode);
+    const meta = document.getElementById('themeColorMeta');
+    if (meta) meta.setAttribute('content', mode === 'light' ? '#f1f5f9' : '#0b1120');
+  }
+
+  function loadCachedSchedule() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_CACHE) || 'null');
+      if (parsed && parsed.days) return parsed;
+    } catch (_) {}
+    const today = kyivDateIso(0);
+    const tomorrow = kyivDateIso(1);
+    const empty = {};
+    ALL_SUBQUEUES.forEach((q) => { empty[q] = new Array(48).fill(0); });
+    return {
+      source_url: OFFICIAL_SITE,
+      data_source: 'Очікування синхронізації',
+      updated_at: '',
+      status_message: 'Натисніть ↻ для завантаження графіка',
+      official_images: [],
+      days: {
+        today: { date: today, label: 'Сьогодні', available: false, queues: empty },
+        tomorrow: { date: tomorrow, label: 'Завтра', available: false, queues: empty }
+      }
+    };
+  }
+
+  function getKyivParts(dateObj) {
+    try {
+      const fmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/Kyiv',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false
+      });
+      const parts = {};
+      fmt.formatToParts(dateObj).forEach((p) => { parts[p.type] = p.value; });
+      return {
+        year: Number(parts.year),
+        month: Number(parts.month),
+        day: Number(parts.day),
+        hour: Number(parts.hour) % 24,
+        minute: Number(parts.minute),
+        second: Number(parts.second)
+      };
+    } catch (_) {
+      return {
+        year: dateObj.getFullYear(),
+        month: dateObj.getMonth() + 1,
+        day: dateObj.getDate(),
+        hour: dateObj.getHours(),
+        minute: dateObj.getMinutes(),
+        second: dateObj.getSeconds()
+      };
+    }
+  }
+
+  function kyivDateIso(offsetDays) {
+    const d = new Date(Date.now() + offsetDays * 86400000);
+    const p = getKyivParts(d);
+    return String(p.year).padStart(4,'0') + '-' + String(p.month).padStart(2,'0') + '-' + String(p.day).padStart(2,'0');
+  }
+
+  function slotToTime(idx) {
+    const c = Math.max(0, Math.min(48, idx));
+    const h = Math.floor(c / 2);
+    const m = (c % 2 === 1) ? 30 : 0;
+    return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
+  }
+
+  function formatHours(h) {
+    return (h % 1 === 0) ? (h + ' год') : (h.toFixed(1) + ' год');
+  }
+
+  function formatShortDate(iso) {
+    if (!iso || iso.length < 10) return '';
+    return iso.slice(8,10) + '.' + iso.slice(5,7);
+  }
+
+  function formatUpdatedAt(iso) {
+    if (!iso) return '—';
+    try {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const p = getKyivParts(d);
+      return String(p.day).padStart(2,'0') + '.' + String(p.month).padStart(2,'0') + ' о ' +
+             String(p.hour).padStart(2,'0') + ':' + String(p.minute).padStart(2,'0');
+    } catch (_) { return iso; }
+  }
+
+  function formatSync(ms) {
+    if (!ms) return 'ще не оновлювалося';
+    const p = getKyivParts(new Date(ms));
+    return String(p.hour).padStart(2,'0') + ':' + String(p.minute).padStart(2,'0') +
+           ' (' + String(p.day).padStart(2,'0') + '.' + String(p.month).padStart(2,'0') + ')';
+  }
+
+  function extractIntervals(slots, onlyOn) {
+    const res = [];
+    let i = 0;
+    while (i < 48) {
+      const st = slots[i] || 0;
+      const match = onlyOn ? (st === 0) : (st !== 0);
+      if (match) {
+        const start = i;
+        while (i < 48 && (slots[i] || 0) === st) i++;
+        res.push({ start, end: i, state: st });
+      } else {
+        i++;
+      }
+    }
+    return res;
+  }
+
+  function calcLiveStatus(sched, queueCode) {
+    const now = new Date();
+    const p = getKyivParts(now);
+    const todaySlots = (sched.days && sched.days.today && sched.days.today.queues && sched.days.today.queues[queueCode]) || new Array(48).fill(0);
+    const tomorrowSlots = (sched.days && sched.days.tomorrow && sched.days.tomorrow.queues && sched.days.tomorrow.queues[queueCode]) || new Array(48).fill(0);
+    const curSlot = Math.min(47, p.hour * 2 + (p.minute >= 30 ? 1 : 0));
+    const curState = todaySlots[curSlot] || 0;
+
+    // Milliseconds elapsed since Kyiv midnight today
+    const msSinceMidnight = ((p.hour * 60 + p.minute) * 60 + p.second) * 1000 + now.getMilliseconds();
+    const midnightEpoch = now.getTime() - msSinceMidnight;
+
+    let nextEpoch = null;
+    let nextLabel = null;
+    let nextTomorrow = false;
+    let nextState = null;
+
+    for (let s = curSlot + 1; s < 48; s++) {
+      const st = todaySlots[s] || 0;
+      if (st !== curState) {
+        nextEpoch = midnightEpoch + s * 30 * 60000;
+        nextLabel = slotToTime(s);
+        nextState = st;
+        break;
+      }
+    }
+    if (nextEpoch === null && sched.days && sched.days.tomorrow && sched.days.tomorrow.available) {
+      const tomMidnight = midnightEpoch + 86400000;
+      for (let s = 0; s < 48; s++) {
+        const st = tomorrowSlots[s] || 0;
+        if (st !== curState) {
+          nextEpoch = tomMidnight + s * 30 * 60000;
+          nextLabel = slotToTime(s);
+          nextTomorrow = true;
+          nextState = st;
+          break;
+        }
+      }
+    }
+
+    const offToday = todaySlots.filter((x) => x === 1).length * 0.5;
+    const offTomorrow = tomorrowSlots.filter((x) => x === 1).length * 0.5;
+
+    return {
+      curState, curSlot, nextEpoch, nextLabel, nextTomorrow, nextState,
+      offToday, offTomorrow, todaySlots, tomorrowSlots,
+      intervalsToday: extractIntervals(todaySlots, false),
+      intervalsTomorrow: extractIntervals(tomorrowSlots, false),
+      onToday: extractIntervals(todaySlots, true),
+      onTomorrow: extractIntervals(tomorrowSlots, true)
+    };
+  }
+
+  function computeDiff(oldSched, newSched) {
+    if (!oldSched || !oldSched.days || !newSched || !newSched.days) return '';
+    const lines = [];
+    [['today', 'сьогодні'], ['tomorrow', 'завтра']].forEach(([key, label]) => {
+      const oDay = oldSched.days[key];
+      const nDay = newSched.days[key];
+      if (!nDay || !nDay.available) return;
+      if (!oDay || !oDay.available || oDay.date !== nDay.date) {
+        if (key === 'tomorrow') lines.push("З'явився графік на завтра (" + formatShortDate(nDay.date) + ')');
+        return;
+      }
+      settings.savedQueues.forEach((q) => {
+        const os = (oDay.queues && oDay.queues[q.code]) || new Array(48).fill(0);
+        const ns = (nDay.queues && nDay.queues[q.code]) || new Array(48).fill(0);
+        if (os.join('') !== ns.join('')) {
+          const oi = extractIntervals(os, false);
+          const ni = extractIntervals(ns, false);
+          const oStr = oi.length ? oi.map((x) => slotToTime(x.start) + '–' + slotToTime(x.end)).join(', ') : 'без відкл.';
+          const nStr = ni.length ? ni.map((x) => slotToTime(x.start) + '–' + slotToTime(x.end)).join(', ') : 'без відкл.';
+          lines.push(q.label + ' (' + q.code + ') на ' + label + ':\nБуло: ' + oStr + '\nСтало: ' + nStr);
+        }
+      });
+    });
+    return lines.join('\n\n');
+  }
+
+  function formatCountdown(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.style.display = 'block';
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => { el.style.display = 'none'; }, 2400);
+  }
+
+  function activeQueueObj() {
+    return settings.savedQueues.find((q) => q.code === settings.selectedQueueCode) || settings.savedQueues[0];
+  }
+
+  async function refreshData(silent) {
+    if (isRefreshing) return;
+    isRefreshing = true;
+    const btn = document.getElementById('refreshBtn');
+    btn.classList.add('spinning');
+    try {
+      const sep = settings.dataUrl.includes('?') ? '&' : '?';
+      const resp = await fetch(settings.dataUrl + sep + 't=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const fresh = await resp.json();
+      const diff = computeDiff(schedule, fresh);
+      schedule = fresh;
+      lastSync = Date.now();
+      isOffline = false;
+      localStorage.setItem(STORAGE_CACHE, JSON.stringify(fresh));
+      localStorage.setItem(STORAGE_SYNC, String(lastSync));
+      if (diff) {
+        lastDiff = diff;
+        localStorage.setItem(STORAGE_DIFF, diff);
+      }
+      if (!silent) showToast('Графік оновлено');
+    } catch (e) {
+      isOffline = true;
+      if (!silent) showToast('Офлайн-кеш (' + e.message + ')');
+    } finally {
+      isRefreshing = false;
+      btn.classList.remove('spinning');
+      render();
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, (c) => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[c]));
+  }
+
+  function renderScheduleTab() {
+    const root = document.getElementById('tabSchedule');
+    const q = activeQueueObj();
+    const st = calcLiveStatus(schedule, q.code);
+    const todayAvail = Boolean(schedule.days && schedule.days.today && schedule.days.today.available);
+    const tomAvail = Boolean(schedule.days && schedule.days.tomorrow && schedule.days.tomorrow.available);
+
+    const accent = !todayAvail ? 'var(--muted)' : (st.curState === 0 ? 'var(--on)' : (st.curState === 1 ? 'var(--off)' : 'var(--maybe)'));
+    const circleBg = !todayAvail ? 'rgba(148,163,184,0.16)' : (st.curState === 0 ? 'rgba(34,197,94,0.18)' : (st.curState === 1 ? 'rgba(239,68,68,0.18)' : 'rgba(245,158,11,0.18)'));
+    const icon = !todayAvail ? '⏳' : (st.curState === 0 ? '⚡' : (st.curState === 1 ? '🔌' : '⚠️'));
+    const headline = !todayAvail ? 'Очікування даних' : (st.curState === 0 ? 'Світло є' : (st.curState === 1 ? 'Відключення' : 'Можливе відключення'));
+
+    let nextDesc = 'До кінця доби змін не заплановано';
+    if (!todayAvail) {
+      nextDesc = schedule.status_message || 'Натисніть ↻ для оновлення';
+    } else if (st.nextEpoch && st.nextLabel !== null) {
+      const act = st.nextState === 0 ? 'До увімкнення' : (st.nextState === 2 ? 'До можливого відкл.' : 'До вимкнення');
+      nextDesc = act + (st.nextTomorrow ? ' (завтра о ' : ' (о ') + st.nextLabel + ')';
+    }
+
+    const isToday = selectedDay === 'today';
+    const dayObj = isToday ? schedule.days.today : schedule.days.tomorrow;
+    const dayAvail = isToday ? todayAvail : tomAvail;
+    const daySlots = isToday ? st.todaySlots : st.tomorrowSlots;
+    const dayIntervals = showPowerOn ? (isToday ? st.onToday : st.onTomorrow) : (isToday ? st.intervalsToday : st.intervalsTomorrow);
+
+    let html = '';
+
+    // 1. Saved queues row
+    html += '<div class="chips-row">';
+    settings.savedQueues.forEach((sq) => {
+      html += '<button class="chip ' + (sq.code === q.code ? 'active' : '') + '" data-select-queue="' + escapeHtml(sq.code) + '">' +
+              escapeHtml(sq.label) + ' • ' + escapeHtml(sq.code) + '</button>';
+    });
+    html += '<button class="chip" id="openAddQueueFromTop">+ Підчерги</button></div>';
+
+    // 2. Diff banner
+    if (lastDiff) {
+      html += '<div class="diff-card"><div class="diff-head"><span>🔄 Графік змінився (Було / Стало)</span>' +
+              '<button class="icon-btn" style="width:28px;height:28px;font-size:13px;" id="dismissDiffBtn">✕</button></div>' +
+              '<div class="diff-body">' + escapeHtml(lastDiff) + '</div></div>';
+    }
+
+    // 3. Hero Card
+    html += '<section class="card">' +
+      '<div class="hero-top">' +
+        '<div class="queue-badge"><span class="dot" style="background:' + accent + '"></span>' +
+        escapeHtml(q.label) + ' • Підчерга ' + escapeHtml(q.code) + '</div>' +
+        (isOffline ? '<span class="offline-pill">Офлайн-кеш</span>' : '') +
+      '</div>' +
+      '<div class="hero-main">' +
+        '<div class="status-circle" style="background:' + circleBg + ';color:' + accent + ';">' + icon + '</div>' +
+        '<div><div class="hero-title">' + headline + '</div><div class="hero-sub">' + escapeHtml(nextDesc) + '</div></div>' +
+      '</div>';
+
+    if (todayAvail && st.nextEpoch) {
+      html += '<div class="timer-pill">' +
+        '<span class="timer-label">Залишилось</span>' +
+        '<span class="timer-value" id="liveTimerVal" data-target="' + st.nextEpoch + '" style="color:' + accent + '">' +
+        formatCountdown(st.nextEpoch - Date.now()) + '</span></div>';
+    }
+    html += '</section>';
+
+    // 4. Metrics
+    html += '<div class="metrics-grid">' +
+      '<div class="metric-card"><div class="metric-label">Без світла сьогодні</div><div class="metric-val">' + formatHours(st.offToday) + '</div></div>' +
+      '<div class="metric-card"><div class="metric-label">Без світла завтра</div><div class="metric-val">' + (tomAvail ? formatHours(st.offTomorrow) : 'Очікується') + '</div></div>' +
+    '</div>';
+
+    // 5. Day switcher + share
+    html += '<div class="controls-row">' +
+      '<div style="display:flex;gap:8px;">' +
+        '<button class="chip ' + (isToday ? 'active' : '') + '" data-day="today">Сьогодні (' + formatShortDate(schedule.days.today.date) + ')</button>' +
+        '<button class="chip ' + (!isToday ? 'active' : '') + '" data-day="tomorrow">Завтра (' + formatShortDate(schedule.days.tomorrow.date) + ')</button>' +
+      '</div>' +
+      '<button class="icon-btn" id="shareBtn" title="Поділитися">↗</button>' +
+    '</div>';
+
+    // 6. Interactive 24h bar
+    html += '<section class="card">' +
+      '<div class="timeline-head"><h2 class="card-title">Шкала на 24 години</h2>' +
+      (dayAvail ? '<span class="hint">Натисніть на слот</span>' : '') + '</div>' +
+      '<div class="bar-48">';
+    for (let i = 0; i < 48; i++) {
+      const code = dayAvail ? (daySlots[i] || 0) : -1;
+      const cls = code === 0 ? 'on' : (code === 1 ? 'off' : (code === 2 ? 'maybe' : 'unk'));
+      const nowCls = (isToday && i === st.curSlot) ? ' now' : '';
+      const selCls = (inspectedSlot === i) ? ' sel' : '';
+      html += '<div class="slot ' + cls + nowCls + selCls + '" data-slot="' + i + '"></div>';
+    }
+    html += '</div>';
+
+    if (dayAvail && inspectedSlot !== null && inspectedSlot >= 0 && inspectedSlot < 48) {
+      const code = daySlots[inspectedSlot] || 0;
+      const lbl = code === 0 ? 'Світло є' : (code === 1 ? 'Відключення' : 'Можливе відключення');
+      const col = code === 0 ? 'var(--on)' : (code === 1 ? 'var(--off)' : 'var(--maybe)');
+      html += '<div class="inspect-box"><span>' + slotToTime(inspectedSlot) + ' – ' + slotToTime(inspectedSlot + 1) +
+              '</span><span style="color:' + col + '">' + lbl + '</span></div>';
+    }
+
+    html += '<div class="marks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>' +
+      '<div class="legend">' +
+        '<span><i class="dot" style="background:var(--on)"></i>Світло є</span>' +
+        '<span><i class="dot" style="background:var(--off)"></i>Відключення</span>' +
+        '<span><i class="dot" style="background:var(--maybe)"></i>Можливе</span>' +
+      '</div></section>';
+
+    // 7. Intervals card (Відключення / Коли є світло)
+    html += '<section class="card">' +
+      '<div style="display:flex;gap:8px;margin-bottom:10px;">' +
+        '<button class="chip ' + (!showPowerOn ? 'active' : '') + '" data-mode="off">Відключення</button>' +
+        '<button class="chip ' + (showPowerOn ? 'active' : '') + '" data-mode="on">Коли є світло</button>' +
+      '</div>';
+
+    if (!dayAvail) {
+      html += '<div class="hint">Дані на цей день ще не опубліковані.</div>';
+    } else if (dayIntervals.length === 0) {
+      html += '<div style="font-size:14px;font-weight:600;color:' + (showPowerOn ? 'var(--off)' : 'var(--on)') + ';">' +
+        (showPowerOn ? 'Немає годин зі світлом за графіком.' : 'Відключень не заплановано — світло має бути весь день.') +
+      '</div>';
+    } else {
+      dayIntervals.forEach((iv) => {
+        const col = iv.state === 0 ? 'var(--on)' : (iv.state === 2 ? 'var(--maybe)' : 'var(--off)');
+        const bg = iv.state === 0 ? 'rgba(34,197,94,0.16)' : (iv.state === 2 ? 'rgba(245,158,11,0.16)' : 'rgba(239,68,68,0.16)');
+        const word = iv.state === 0 ? 'Світло є' : (iv.state === 2 ? 'Можливе' : 'Відключення');
+        const dur = (iv.end - iv.start) * 0.5;
+        html += '<div class="interval-row">' +
+          '<div class="interval-left"><span class="dot" style="background:' + col + '"></span>' +
+            '<div><div class="interval-time">' + slotToTime(iv.start) + ' – ' + slotToTime(iv.end) + '</div>' +
+            '<div class="interval-sub">' + word + '</div></div>' +
+          '</div>' +
+          '<span class="dur-pill" style="background:' + bg + ';color:' + col + ';">' + formatHours(dur) + '</span>' +
+        '</div>';
+      });
+    }
+    html += '</section>';
+
+    // 8. Comparison card (2+ queues)
+    if (settings.savedQueues.length >= 2) {
+      html += '<section class="card"><h2 class="card-title" style="margin-bottom:8px;">Порівняння підчерг</h2>';
+      settings.savedQueues.forEach((sq) => {
+        const sArr = (dayObj && dayObj.queues && dayObj.queues[sq.code]) || new Array(48).fill(0);
+        const offH = sArr.filter((x) => x === 1).length * 0.5;
+        const isSel = sq.code === q.code;
+        html += '<div class="comp-item" data-select-queue="' + escapeHtml(sq.code) + '">' +
+          '<div class="comp-head"><strong style="' + (isSel ? 'color:var(--accent)' : '') + '">' +
+            escapeHtml(sq.label) + ' • ' + escapeHtml(sq.code) + '</strong>' +
+            '<span class="hint">' + (dayAvail ? ('Без світла: ' + formatHours(offH)) : 'Очікується') + '</span></div>' +
+          '<div class="bar-48 mini">';
+        for (let i = 0; i < 48; i++) {
+          const c = dayAvail ? (sArr[i] || 0) : -1;
+          const cls = c === 0 ? 'on' : (c === 1 ? 'off' : (c === 2 ? 'maybe' : 'unk'));
+          const nowCls = (isToday && i === st.curSlot) ? ' now' : '';
+          html += '<div class="slot ' + cls + nowCls + '"></div>';
+        }
+        html += '</div></div>';
+      });
+      html += '<div class="marks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div></section>';
+    }
+
+    // 9. Source footer
+    html += '<section class="card meta-card">' +
+      '<div>Джерело: ' + escapeHtml(schedule.data_source || 'energy.volyn.ua') + '</div>' +
+      '<div>Оновлення графіка: ' + escapeHtml(formatUpdatedAt(schedule.updated_at)) + '</div>' +
+      '<div>Синхронізація телефону: ' + escapeHtml(formatSync(lastSync)) + '</div>' +
+    '</section>';
+
+    root.innerHTML = html;
+
+    // Event bindings
+    root.querySelectorAll('[data-select-queue]').forEach((el) => {
+      el.addEventListener('click', () => {
+        settings.selectedQueueCode = el.getAttribute('data-select-queue');
+        inspectedSlot = null;
+        saveSettings();
+        render();
+      });
+    });
+    const addBtn = document.getElementById('openAddQueueFromTop');
+    if (addBtn) addBtn.addEventListener('click', () => switchTab('settings'));
+
+    const dismissBtn = document.getElementById('dismissDiffBtn');
+    if (dismissBtn) dismissBtn.addEventListener('click', () => {
+      lastDiff = '';
+      localStorage.removeItem(STORAGE_DIFF);
+      render();
+    });
+
+    root.querySelectorAll('[data-day]').forEach((el) => {
+      el.addEventListener('click', () => {
+        selectedDay = el.getAttribute('data-day');
+        inspectedSlot = null;
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-mode]').forEach((el) => {
+      el.addEventListener('click', () => {
+        showPowerOn = el.getAttribute('data-mode') === 'on';
+        render();
+      });
+    });
+
+    root.querySelectorAll('[data-slot]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (!dayAvail) return;
+        const idx = Number(el.getAttribute('data-slot'));
+        inspectedSlot = (inspectedSlot === idx) ? null : idx;
+        render();
+      });
+    });
+
+    const shareBtn = document.getElementById('shareBtn');
+    if (shareBtn) shareBtn.addEventListener('click', shareSchedule);
+  }
+
+  async function shareSchedule() {
+    const q = activeQueueObj();
+    const st = calcLiveStatus(schedule, q.code);
+    const lines = [
+      '⚡ Графік відключень (Волиньобленерго)',
+      'Підчерга: ' + q.code + ' (' + q.label + ')',
+      '',
+      '📅 Сьогодні (' + formatShortDate(schedule.days.today.date) + '):'
+    ];
+    if (!schedule.days.today.available) {
+      lines.push('• Графік ще не опубліковано');
+    } else if (st.intervalsToday.length === 0) {
+      lines.push('• Відключень не заплановано ✅');
+    } else {
+      st.intervalsToday.forEach((iv) => {
+        lines.push('• ' + slotToTime(iv.start) + ' – ' + slotToTime(iv.end) + ' (' + formatHours((iv.end - iv.start) * 0.5) + ')');
+      });
+      lines.push('Разом без світла: ' + formatHours(st.offToday));
+    }
+    const text = lines.join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'Волинь Світло', text });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+        showToast('Скопійовано в буфер обміну');
+      }
+    } catch (_) {}
+  }
+
+  function renderOfficialTab() {
+    const root = document.getElementById('tabOfficial');
+    const imgs = Array.isArray(schedule.official_images) ? schedule.official_images : [];
+    const siteUrl = schedule.source_url || OFFICIAL_SITE;
+
+    let html = '<section class="card">' +
+      '<h2 class="card-title" style="margin-bottom:6px;">Офіційний графік Волиньобленерго</h2>' +
+      '<div class="hint" style="margin-bottom:12px;">Натисніть на зображення, щоб відкрити його на весь екран і наблизити.</div>' +
+      '<a href="' + escapeHtml(siteUrl) + '" target="_blank" rel="noopener" style="text-decoration:none;">' +
+        '<button class="btn">Відкрити energy.volyn.ua у Safari</button>' +
+      '</a></section>';
+
+    if (imgs.length === 0) {
+      html += '<section class="card"><div class="hint">Зображення графіка ще не підвантажилися.</div></section>';
+    } else {
+      imgs.forEach((im) => {
+        html += '<section class="card">' +
+          '<h3 class="card-title">' + escapeHtml(im.title || 'Офіційний графік') + '</h3>' +
+          '<img class="official-img" src="' + escapeHtml(im.url) + '" alt="Графік" data-zoom-src="' + escapeHtml(im.url) + '" />' +
+        '</section>';
+      });
+    }
+    root.innerHTML = html;
+
+    root.querySelectorAll('[data-zoom-src]').forEach((imgEl) => {
+      imgEl.addEventListener('click', () => {
+        lightboxScale = 1;
+        const lbImg = document.getElementById('lightboxImg');
+        lbImg.src = imgEl.getAttribute('data-zoom-src');
+        lbImg.style.transform = 'scale(1)';
+        document.getElementById('lightbox').style.display = 'flex';
+      });
+    });
+  }
+
+  function renderSettingsTab() {
+    const root = document.getElementById('tabSettings');
+    const q = activeQueueObj();
+    const multiParam = settings.savedQueues.slice(0, 3).map((x) => x.code + ':' + x.label).join('|');
+    const heroParam = 'hero,' + q.code + ',' + q.label + ',dark';
+    const timelineParam = 'timeline,' + q.code + ',' + q.label + ',dark';
+    const compactParam = 'compact,' + q.code + ',' + q.label + ',dark';
+    const multiFullParam = 'multi,' + multiParam + ',dark';
+
+    let html = '';
+
+    // 1. Subqueues management
+    html += '<section class="card">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+        '<h2 class="card-title">Мої підчерги</h2>' +
+        '<button class="chip active" id="openAddModalBtn">+ Додати</button>' +
+      '</div>';
+    settings.savedQueues.forEach((sq) => {
+      html += '<div class="list-manage-row">' +
+        '<div><strong>' + escapeHtml(sq.label) + ' • ' + escapeHtml(sq.code) + '</strong></div>' +
+        (settings.savedQueues.length > 1
+          ? '<button class="del-btn" data-del-queue="' + escapeHtml(sq.code) + '">Видалити</button>'
+          : '<span class="hint">Основна</span>') +
+      '</div>';
+    });
+    html += '</section>';
+
+    // 2. Theme
+    html += '<section class="card"><h2 class="card-title" style="margin-bottom:10px;">Тема оформлення</h2>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+        [['system','Системна'],['light','Світла'],['dark','Темна']].map(([val, lbl]) =>
+          '<button class="chip ' + (settings.theme === val ? 'active' : '') + '" data-theme-set="' + val + '">' + lbl + '</button>'
+        ).join('') +
+      '</div></section>';
+
+    // 3. iPhone Scriptable widget parameters helper
+    html += '<section class="card">' +
+      '<h2 class="card-title" style="margin-bottom:6px;">Віджети iPhone (Scriptable)</h2>' +
+      '<div class="hint">Додайте віджет Scriptable на робочий стіл, затисніть → «Редагувати віджет» → вставте потрібний параметр у поле <b>Parameter</b> (можна замінити <code>dark</code> на <code>light</code> або <code>glass</code>):</div>' +
+      '<div class="code-box" data-copy="' + escapeHtml(heroParam) + '">Картка з таймером (4×2):<br><b>' + escapeHtml(heroParam) + '</b></div>' +
+      '<div class="code-box" data-copy="' + escapeHtml(timelineParam) + '">Шкала 24 год (4×2):<br><b>' + escapeHtml(timelineParam) + '</b></div>' +
+      '<div class="code-box" data-copy="' + escapeHtml(compactParam) + '">Компактний (2×2):<br><b>' + escapeHtml(compactParam) + '</b></div>' +
+      '<div class="code-box" data-copy="' + escapeHtml(multiFullParam) + '">Мульти-підчерги (4×2):<br><b>' + escapeHtml(multiFullParam) + '</b></div>' +
+      '<div class="hint" style="margin-top:6px;">Натисніть на будь-який блок вище, щоб скопіювати параметр.</div>' +
+    '</section>';
+
+    // 4. Push notifications (ntfy)
+    html += '<section class="card">' +
+      '<h2 class="card-title" style="margin-bottom:6px;">Push-сповіщення на iPhone (ntfy)</h2>' +
+      '<div class="hint">Встановіть безкоштовний додаток <b>ntfy</b> з App Store, підпишіться на свою секретну назву каналу (топік) і вкажіть її у GitHub Variables (<code>NTFY_TOPIC</code>).</div>' +
+      '<input class="input" id="ntfyInput" placeholder="Наприклад: volyn-svitlo-bogdan-9482" value="' + escapeHtml(settings.ntfyTopic) + '" />' +
+      '<div class="btn-row">' +
+        '<button class="btn btn-secondary" id="saveNtfyBtn">Зберегти топік</button>' +
+        '<button class="btn" id="openNtfyBtn">Відкрити в ntfy</button>' +
+      '</div>' +
+    '</section>';
+
+    // 5. JSON URL
+    html += '<section class="card">' +
+      '<h2 class="card-title" style="margin-bottom:6px;">Посилання на JSON-графік</h2>' +
+      '<input class="input" id="urlInput" value="' + escapeHtml(settings.dataUrl) + '" />' +
+      '<div class="btn-row">' +
+        '<button class="btn" id="saveUrlBtn">Зберегти й оновити</button>' +
+        '<button class="btn btn-secondary" id="resetUrlBtn">Скинути</button>' +
+      '</div>' +
+    '</section>';
+
+    root.innerHTML = html;
+
+    document.getElementById('openAddModalBtn').addEventListener('click', openAddQueueModal);
+    root.querySelectorAll('[data-del-queue]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-del-queue');
+        settings.savedQueues = settings.savedQueues.filter((x) => x.code !== code);
+        if (settings.selectedQueueCode === code) settings.selectedQueueCode = settings.savedQueues[0].code;
+        saveSettings();
+        render();
+      });
+    });
+    root.querySelectorAll('[data-theme-set]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        settings.theme = btn.getAttribute('data-theme-set');
+        saveSettings();
+        render();
+      });
+    });
+    root.querySelectorAll('[data-copy]').forEach((box) => {
+      box.addEventListener('click', async () => {
+        const val = box.getAttribute('data-copy');
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast('Скопійовано: ' + val);
+        } catch (_) {
+          showToast(val);
+        }
+      });
+    });
+    document.getElementById('saveNtfyBtn').addEventListener('click', () => {
+      settings.ntfyTopic = document.getElementById('ntfyInput').value.trim();
+      saveSettings();
+      showToast('Топік збережено');
+    });
+    document.getElementById('openNtfyBtn').addEventListener('click', () => {
+      const topic = document.getElementById('ntfyInput').value.trim();
+      if (!topic) { showToast('Введіть назву топіку'); return; }
+      window.open('https://ntfy.sh/' + encodeURIComponent(topic), '_blank');
+    });
+    document.getElementById('saveUrlBtn').addEventListener('click', () => {
+      const v = document.getElementById('urlInput').value.trim();
+      if (v) {
+        settings.dataUrl = v;
+        saveSettings();
+        refreshData(false);
+      }
+    });
+    document.getElementById('resetUrlBtn').addEventListener('click', () => {
+      settings.dataUrl = detectDefaultJsonUrl();
+      saveSettings();
+      refreshData(false);
+    });
+  }
+
+  function openAddQueueModal() {
+    const existing = new Set(settings.savedQueues.map((x) => x.code));
+    const avail = ALL_SUBQUEUES.filter((c) => !existing.has(c));
+    if (avail.length === 0) { showToast('Усі 12 підчерг уже додано'); return; }
+    modalChosenCode = avail[0];
+    document.getElementById('modalQueueLabel').value = '';
+    const grid = document.getElementById('modalQueueGrid');
+    function drawGrid() {
+      grid.innerHTML = avail.map((c) =>
+        '<button class="chip ' + (c === modalChosenCode ? 'active' : '') + '" data-pick="' + c + '">' + c + '</button>'
+      ).join('');
+      grid.querySelectorAll('[data-pick]').forEach((b) => {
+        b.addEventListener('click', () => { modalChosenCode = b.getAttribute('data-pick'); drawGrid(); });
+      });
+    }
+    drawGrid();
+    document.getElementById('addQueueModal').style.display = 'flex';
+  }
+
+  function switchTab(tab) {
+    currentTab = tab;
+    document.getElementById('tabSchedule').classList.toggle('hidden', tab !== 'schedule');
+    document.getElementById('tabOfficial').classList.toggle('hidden', tab !== 'official');
+    document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
+    document.getElementById('topTitle').textContent =
+      tab === 'schedule' ? 'Волинь Світло' : (tab === 'official' ? 'Офіційний графік' : 'Налаштування');
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-tab') === tab);
+    });
+    render();
+  }
+
+  function render() {
+    if (currentTab === 'schedule') renderScheduleTab();
+    else if (currentTab === 'official') renderOfficialTab();
+    else renderSettingsTab();
+  }
+
+  // Modal & Lightbox listeners
+  document.getElementById('modalCancelBtn').addEventListener('click', () => {
+    document.getElementById('addQueueModal').style.display = 'none';
+  });
+  document.getElementById('modalConfirmBtn').addEventListener('click', () => {
+    if (!modalChosenCode) return;
+    const lbl = document.getElementById('modalQueueLabel').value.trim() || ('Черга ' + modalChosenCode);
+    settings.savedQueues.push({ code: modalChosenCode, label: lbl });
+    settings.selectedQueueCode = modalChosenCode;
+    saveSettings();
+    document.getElementById('addQueueModal').style.display = 'none';
+    render();
+  });
+  document.getElementById('closeLightboxBtn').addEventListener('click', () => {
+    document.getElementById('lightbox').style.display = 'none';
+  });
+  document.getElementById('zoomInBtn').addEventListener('click', () => {
+    lightboxScale = Math.min(3.5, lightboxScale + 0.5);
+    document.getElementById('lightboxImg').style.transform = 'scale(' + lightboxScale + ')';
+  });
+  document.getElementById('zoomOutBtn').addEventListener('click', () => {
+    lightboxScale = Math.max(1, lightboxScale - 0.5);
+    document.getElementById('lightboxImg').style.transform = 'scale(' + lightboxScale + ')';
+  });
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+  document.getElementById('refreshBtn').addEventListener('click', () => refreshData(false));
+
+  // Live 1-second timer tick
+  setInterval(() => {
+    const el = document.getElementById('liveTimerVal');
+    if (!el) return;
+    const target = Number(el.getAttribute('data-target') || '0');
+    const rem = target - Date.now();
+    if (rem <= 0) {
+      render();
+    } else {
+      el.textContent = formatCountdown(rem);
+    }
+  }, 1000);
+
+  // Register Service Worker for offline iOS PWA
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  applyTheme();
+  render();
+  refreshData(true);
+})();
+</script>
+</body>
+</html>

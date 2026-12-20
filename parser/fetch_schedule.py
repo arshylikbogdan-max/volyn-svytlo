@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v4).
+Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v5 — з опціональними push-сповіщеннями для iOS через ntfy/Telegram).
 Виправлено «плаваючий» баг із фейковими 19+ год відключень:
 1. Забирає JSON напряму з raw.githubusercontent.com (oldevnet/eos_ua тощо)
    без лімітованого api.github.com (який на GitHub Actions періодично давав 403).
@@ -683,11 +683,225 @@ def summarize_hours(queues: dict[str, list[int]] | None) -> str:
     return ", ".join(parts)
 
 
+
+# ==============================================================================
+# ОПЦІОНАЛЬНІ PUSH-СПОВІЩЕННЯ ДЛЯ iOS (ntfy.sh та/або Telegram-бот)
+# Працюють лише якщо в GitHub Variables/Secrets задано NTFY_TOPIC або TELEGRAM_BOT_TOKEN
+# ==============================================================================
+
+NOTIFY_STATE_PATH = Path(__file__).resolve().parent.parent / "data" / "notify_state.json"
+
+
+def _slots_to_intervals_str(slots: list[int]) -> str:
+    parts: list[str] = []
+    i = 0
+    while i < 48:
+        st = slots[i] if i < len(slots) else 0
+        if st != 0:
+            s = i
+            while i < 48 and (slots[i] if i < len(slots) else 0) == st:
+                i += 1
+            sh, sm = divmod(s * 30, 60)
+            eh, em = divmod(i * 30, 60)
+            tag = " (можл.)" if st == 2 else ""
+            parts.append(f"{sh:02d}:{sm:02d}–{eh:02d}:{em:02d}{tag}")
+        else:
+            i += 1
+    return ", ".join(parts) if parts else "без відключень"
+
+
+def _is_quiet_hour(now: datetime, quiet_spec: str) -> bool:
+    s = (quiet_spec or "").strip().lower()
+    if not s or s in ("off", "none", "false", "0"):
+        return False
+    m = re.match(r"^(\d{1,2})\s*[-–]\s*(\d{1,2})$", s)
+    if not m:
+        return False
+    start_h, end_h = int(m.group(1)) % 24, int(m.group(2)) % 24
+    if start_h == end_h:
+        return False
+    h = now.hour
+    return (h >= start_h or h < end_h) if start_h > end_h else (start_h <= h < end_h)
+
+
+def _parse_watched_queues(raw: str) -> list[tuple[str, str]]:
+    items: list[tuple[str, str]] = []
+    for token in (raw or "").split(","):
+        t = token.strip()
+        if not t:
+            continue
+        if ":" in t:
+            code, label = t.split(":", 1)
+            code = normalize_queue_key(code) or code.strip()
+            label = label.strip() or f"Черга {code}"
+        else:
+            code = normalize_queue_key(t) or t
+            label = f"Черга {code}"
+        if code in SUBQUEUES:
+            items.append((code, label))
+    return items or [("3.2", "Дім")]
+
+
+def _send_push(
+    session: requests.Session,
+    title: str,
+    body: str,
+    priority: int = 3,
+    tags: list[str] | None = None,
+) -> None:
+    ntfy_topic = os.environ.get("NTFY_TOPIC", "").strip()
+    pwa_url = os.environ.get("PWA_URL", "https://arshylikbogdan-max.github.io/volyn-svytlo/").strip()
+
+    if ntfy_topic:
+        try:
+            payload = {
+                "topic": ntfy_topic,
+                "title": title,
+                "message": body,
+                "priority": priority,
+                "tags": tags or ["zap"],
+                "click": pwa_url,
+            }
+            r = session.post("https://ntfy.sh", json=payload, timeout=15)
+            print(f"[INFO] Push ntfy -> HTTP {r.status_code} ({title})")
+        except Exception as exc:
+            print(f"[WARN] Помилка відправки ntfy: {exc}")
+
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if tg_token and tg_chat:
+        try:
+            r = session.post(
+                f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                json={"chat_id": tg_chat, "text": f"{title}\n{body}"},
+                timeout=15,
+            )
+            print(f"[INFO] Push Telegram -> HTTP {r.status_code} ({title})")
+        except Exception as exc:
+            print(f"[WARN] Помилка відправки Telegram: {exc}")
+
+
+def run_ios_notifications(
+    session: requests.Session,
+    now: datetime,
+    existing: dict[str, Any] | None,
+    result: dict[str, Any],
+) -> None:
+    ntfy_topic = os.environ.get("NTFY_TOPIC", "").strip()
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not ntfy_topic and not (tg_token and tg_chat):
+        return
+
+    quiet_spec = os.environ.get("QUIET_HOURS", "23-7")
+    if _is_quiet_hour(now, quiet_spec):
+        print(f"[INFO] Тихі години ({quiet_spec}) — push-сповіщення пропущено.")
+        return
+
+    watched = _parse_watched_queues(os.environ.get("NOTIFY_QUEUES", "3.2:Дім,5.1:Школа"))
+    try:
+        lead_min = max(15, min(90, int(os.environ.get("NOTIFY_LEAD_MINUTES", "30"))))
+    except ValueError:
+        lead_min = 30
+
+    state: dict[str, Any] = {"sent": []}
+    if NOTIFY_STATE_PATH.exists():
+        try:
+            state = json.loads(NOTIFY_STATE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            state = {"sent": []}
+    sent_set: set[str] = set(state.get("sent", []))
+    today_date = result["days"]["today"]["date"]
+    tomorrow_date = result["days"]["tomorrow"]["date"]
+    state_changed = False
+
+    # 1. Сповіщення про зміну графіка (Було / Стало)
+    if existing and isinstance(existing.get("days"), dict):
+        diff_lines: list[str] = []
+        for day_key, day_ua in (("today", "сьогодні"), ("tomorrow", "завтра")):
+            new_day = result["days"][day_key]
+            old_day = existing["days"].get(day_key, {})
+            if not new_day.get("available"):
+                continue
+            if not old_day.get("available") or old_day.get("date") != new_day.get("date"):
+                if day_key == "tomorrow":
+                    summary = "\n".join(
+                        f"• {lbl} ({code}): {_slots_to_intervals_str(new_day['queues'].get(code, empty_slots()))}"
+                        for code, lbl in watched
+                    )
+                    diff_lines.append(f"З'явився графік на завтра ({new_day['date']}):\n{summary}")
+                continue
+            for code, lbl in watched:
+                old_s = old_day.get("queues", {}).get(code, empty_slots())
+                new_s = new_day.get("queues", {}).get(code, empty_slots())
+                if old_s != new_s:
+                    diff_lines.append(
+                        f"{lbl} ({code}) на {day_ua}:\n"
+                        f"Було: {_slots_to_intervals_str(old_s)}\n"
+                        f"Стало: {_slots_to_intervals_str(new_s)}"
+                    )
+        if diff_lines:
+            diff_body = "\n\n".join(diff_lines)
+            diff_key = f"diff:{today_date}:{hashlib.sha256(diff_body.encode()).hexdigest()[:10]}"
+            if diff_key not in sent_set:
+                _send_push(session, "🔄 Графік відключень оновлено", diff_body, priority=4, tags=["arrows_counterclockwise"])
+                sent_set.add(diff_key)
+                state_changed = True
+
+    # 2. Попередження за 15..lead_min хв до вимкнення / увімкнення
+    today_day = result["days"]["today"]
+    tom_day = result["days"]["tomorrow"]
+    if today_day.get("available"):
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        for code, lbl in watched:
+            combined = list(today_day["queues"].get(code, empty_slots()))
+            if tom_day.get("available"):
+                combined.extend(tom_day["queues"].get(code, empty_slots()))
+            for slot in range(1, len(combined)):
+                prev_st = combined[slot - 1]
+                curr_st = combined[slot]
+                if prev_st == curr_st:
+                    continue
+                is_going_off = (prev_st == 0 and curr_st in (1, 2))
+                is_going_on = (prev_st in (1, 2) and curr_st == 0)
+                if not is_going_off and not is_going_on:
+                    continue
+                event_dt = midnight + timedelta(minutes=slot * 30)
+                mins_until = (event_dt - now).total_seconds() / 60.0
+                if 5.0 <= mins_until <= (lead_min + 5.0):
+                    ev_time = event_dt.strftime("%H:%M")
+                    ev_date = event_dt.strftime("%Y-%m-%d")
+                    kind = "off" if is_going_off else "on"
+                    alert_key = f"{kind}:{ev_date}:{code}:{ev_time}"
+                    if alert_key in sent_set:
+                        continue
+                    if is_going_off:
+                        word = "можливе відключення" if curr_st == 2 else "відключення"
+                        title = f"⚡ {lbl} ({code}): {word} о {ev_time}"
+                        body = f"Через ~{int(round(mins_until))} хв. Встигніть зарядити пристрої та зберегти справи."
+                        _send_push(session, title, body, priority=4, tags=["zap"])
+                    else:
+                        title = f"💡 {lbl} ({code}): світло о {ev_time}"
+                        body = f"Відновлення електропостачання через ~{int(round(mins_until))} хв."
+                        _send_push(session, title, body, priority=3, tags=["bulb"])
+                    sent_set.add(alert_key)
+                    state_changed = True
+
+    if state_changed:
+        # Залишаємо ключі тільки за сьогодні/завтра
+        pruned = sorted([k for k in sent_set if today_date in k or tomorrow_date in k])
+        NOTIFY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        NOTIFY_STATE_PATH.write_text(
+            json.dumps({"updated_at": now.isoformat(timespec="seconds"), "sent": pruned}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+
 def main() -> None:
     now = datetime.now(KYIV_TZ)
     today_date = now.strftime("%Y-%m-%d")
     tomorrow_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    print(f"[INFO] Запуск парсера v4: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
+    print(f"[INFO] Запуск парсера v5: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
 
     existing = load_existing()
     session = requests.Session()
@@ -783,6 +997,8 @@ def main() -> None:
             },
         },
     }
+
+    run_ios_notifications(session, now, existing, result)
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     if existing and payload_fingerprint(existing) == payload_fingerprint(result):
