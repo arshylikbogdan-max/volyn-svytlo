@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v3).
-Оминає 403-блокування сайту energy.volyn.ua за допомогою багаторівневих джерел:
-1. Офіційний бекенд Волиньобленерго (api-voe-poweron.inneti.net) — JSON + PNG-таблиця.
-2. Відкриті GitHub-репозиторії графіків України (oldevnet/eos_ua, yaroslav2901/OE_OUTAGE_DATA).
-3. Офіційний Telegram-канал Волиньобленерго (t.me/s/energy_volyn_official) — PNG/текст.
-4. Пряма сторінка energy.volyn.ua (як резерв).
+Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v4).
+Виправлено «плаваючий» баг із фейковими 19+ год відключень:
+1. Забирає JSON напряму з raw.githubusercontent.com (oldevnet/eos_ua тощо)
+   без лімітованого api.github.com (який на GitHub Actions періодично давав 403).
+2. Жорстко перевіряє геометрію та кольори таблиці в PNG (13 рядків x 26 стовпців,
+   темна шапка, світлі підписи черг) — випадкові сині банери з Telegram більше
+   ніколи не розпізнаються як графік відключень.
+3. Фільтрує пости Telegram за ключовими словами ГПВ та датою.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,7 +33,6 @@ OFFICIAL_PAGE_URL = (
     "hrafik-vidkliuchen/"
 )
 OFFICIAL_PAGE_DISPLAY_URL = OFFICIAL_PAGE_URL + "#gsc.tab=0"
-INNETI_BASE = "https://api-voe-poweron.inneti.net"
 TELEGRAM_PUBLIC_URL = "https://t.me/s/energy_volyn_official"
 
 SUBQUEUES = [
@@ -42,9 +44,25 @@ SUBQUEUES = [
     "6.1", "6.2",
 ]
 
-GITHUB_DATA_REPOS = [
-    "oldevnet/eos_ua",
-    "yaroslav2901/OE_OUTAGE_DATA",
+# Прямі raw-посилання (не мають 60 req/hr ліміту api.github.com)
+DIRECT_JSON_SOURCES = [
+    (
+        "oldevnet/eos_ua (data/Volynoblenerho.json)",
+        "https://raw.githubusercontent.com/oldevnet/eos_ua/main/data/Volynoblenerho.json",
+    ),
+    (
+        "yaroslav2901/OE_OUTAGE_DATA (data/Volynoblenerho.json)",
+        "https://raw.githubusercontent.com/yaroslav2901/OE_OUTAGE_DATA/main/data/Volynoblenerho.json",
+    ),
+    (
+        "Baskerville42/outage-data-ua (volynoblenergo.json)",
+        "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/volynoblenergo.json",
+    ),
+]
+
+DIRECT_IMAGE_CANDIDATES = [
+    ("Офіційний графік (Сьогодні)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-today.png"),
+    ("Офіційний графік (Завтра)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-tomorrow.png"),
 ]
 
 HEADERS = {
@@ -75,7 +93,7 @@ def normalize_queue_key(raw_key: Any) -> str | None:
     return None
 
 
-def extract_date_from_text(text: str) -> str | None:
+def extract_date_from_text(text: str, default_year: int | None = None) -> str | None:
     if not text:
         return None
     m1 = re.search(r"(?<!\d)(20\d{2})[._-](\d{2})[._-](\d{2})(?!\d)", text)
@@ -84,6 +102,21 @@ def extract_date_from_text(text: str) -> str | None:
     m2 = re.search(r"(?<!\d)(\d{2})[._-](\d{2})[._-](20\d{2})(?!\d)", text)
     if m2:
         return f"{m2.group(3)}-{m2.group(2)}-{m2.group(1)}"
+    if default_year:
+        months_uk = {
+            "січня": 1, "лютого": 2, "березня": 3, "квітня": 4,
+            "травня": 5, "червня": 6, "липня": 7, "серпня": 8,
+            "вересня": 9, "жовтня": 10, "листопада": 11, "грудня": 12,
+        }
+        m_uk = re.search(
+            r"(?<!\d)(\d{1,2})\s+(" + "|".join(months_uk.keys()) + r")\b",
+            text.lower(),
+        )
+        if m_uk:
+            day_n = int(m_uk.group(1))
+            mon_n = months_uk[m_uk.group(2)]
+            if 1 <= day_n <= 31:
+                return f"{default_year:04d}-{mon_n:02d}-{day_n:02d}"
     return None
 
 
@@ -103,51 +136,41 @@ def apply_time_range(
         slots[idx] = state
 
 
-def parse_text_intervals(text: str) -> dict[str, list[int]] | None:
-    """Парсить текстовий опис графіка на кшталт 'Група 3.2: з 08:00 до 10:30, з 17:30 до 20:00'."""
-    if not text:
-        return None
-    found: dict[str, list[int]] = {}
-    range_re = re.compile(
-        r"(?:з\s*)?(\d{1,2})[:.](\d{2})\s*(?:до|[-–—])\s*(\d{1,2})[:.](\d{2})",
-        re.IGNORECASE,
-    )
-    # Розбиваємо по рядках або згадках груп/підчерг
-    lines = re.split(r"[\r\n]+|(?=(?:Група|Черга|Підчерга)\s*[1-6]\.[1-2])", text, flags=re.IGNORECASE)
-    for line in lines:
-        clean = " ".join(line.split())
-        if not clean or len(clean) > 400:
-            continue
-        q_match = re.search(
-            r"(?:груп[аи]|підчерг[аи]|черг[аи])?\s*\b([1-6]\.[1-2])\b",
-            clean,
-            re.IGNORECASE,
-        )
-        if not q_match:
-            continue
-        q_code = q_match.group(1)
-        ranges = range_re.findall(clean)
-        if ranges:
-            slots = found.setdefault(q_code, empty_slots())
-            for sh, sm, eh, em in ranges:
-                apply_time_range(slots, int(sh), int(sm), int(eh), int(em), 1)
-        elif re.search(r"електроенергія\s+є|відключень\s+немає|не\s+відключа", clean, re.IGNORECASE):
-            found.setdefault(q_code, empty_slots())
-
-    if len(found) >= 3:
-        full = empty_queues()
-        full.update(found)
-        return full
-    return None
-
-
 # ==============================================================================
-# РОЗПІЗНАВАННЯ ОФІЦІЙНОЇ PNG-ТАБЛИЦІ ВОЛИНЬОБЛЕНЕРГО
+# ЖОРСТКЕ РОЗПІЗНАВАННЯ ОФІЦІЙНОЇ PNG-ТАБЛИЦІ ВОЛИНЬОБЛЕНЕРГО
 # ==============================================================================
 
 def _is_table_pixel(r: int, g: int, b: int) -> bool:
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     return lum < 228 and b >= r - 10
+
+
+def _is_dark_blue_cell(ar: float, ag: float, ab: float) -> bool:
+    lum = 0.299 * ar + 0.587 * ag + 0.114 * ab
+    return (lum < 155) and (ab - ar > 15)
+
+
+def _is_light_blue_cell(ar: float, ag: float, ab: float) -> bool:
+    lum = 0.299 * ar + 0.587 * ag + 0.114 * ab
+    return (160 <= lum <= 232) and (ab >= ar - 6)
+
+
+def _sample_rect_rgb(px: Any, x0: int, y0: int, x1: int, y1: int) -> tuple[float, float, float] | None:
+    cx0 = x0 + max(1, (x1 - x0) // 4)
+    cx1 = max(cx0 + 1, x1 - max(1, (x1 - x0) // 4))
+    cy0 = y0 + max(1, (y1 - y0) // 4)
+    cy1 = max(cy0 + 1, y1 - max(1, (y1 - y0) // 4))
+    sr = sg = sb = cnt = 0
+    for y in range(cy0, cy1, 2):
+        for x in range(cx0, cx1, 2):
+            r, g, b = px[x, y]
+            sr += r
+            sg += g
+            sb += b
+            cnt += 1
+    if cnt == 0:
+        return None
+    return sr / cnt, sg / cnt, sb / cnt
 
 
 def _find_runs(flags: list[bool], max_gap: int = 0, min_len: int = 1) -> list[tuple[int, int]]:
@@ -182,14 +205,17 @@ def _find_runs(flags: list[bool], max_gap: int = 0, min_len: int = 1) -> list[tu
 
 
 def parse_volyn_png_bytes(img_bytes: bytes) -> dict[str, list[int]] | None:
+    """
+    Розпізнає ВИКЛЮЧНО офіційну PNG-таблицю Волиньобленерго (дві однакові сітки 13x26).
+    Якщо це звичайне фото/банер із Telegram — гарантовано повертає None.
+    """
     try:
         pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-    except Exception as exc:
-        print(f"[WARN] Не вдалося відкрити PNG: {exc}")
+    except Exception:
         return None
 
     w, h = pil_img.size
-    if w < 300 or h < 300:
+    if w < 500 or h < 500:
         return None
     px = pil_img.load()
 
@@ -200,19 +226,25 @@ def parse_volyn_png_bytes(img_bytes: bytes) -> dict[str, list[int]] | None:
         total = 0
         for x in range(0, w, step_x):
             total += 1
-            r, g, b = px[x, y]
-            if _is_table_pixel(r, g, b):
+            if _is_table_pixel(*px[x, y]):
                 hits += 1
-        row_is_wide.append((hits / max(1, total)) > 0.50)
+        row_is_wide.append((hits / max(1, total)) > 0.55)
 
     gap_y = max(6, h // 120)
-    min_block_h = max(70, h // 14)
+    min_block_h = max(90, h // 10)
     blocks = _find_runs(row_is_wide, max_gap=gap_y, min_len=min_block_h)
     if len(blocks) < 2:
         return None
 
     blocks = sorted(sorted(blocks, key=lambda b: b[1] - b[0], reverse=True)[:2], key=lambda b: b[0])
+    h0 = blocks[0][1] - blocks[0][0]
+    h1 = blocks[1][1] - blocks[1][0]
+    # Обидві таблиці (00-12 та 12-24) мають бути майже однакової висоти
+    if abs(h0 - h1) / max(h0, h1) > 0.20:
+        return None
+
     result = empty_queues()
+    table_widths: list[int] = []
 
     for half_idx, (by0, by1) in enumerate(blocks):
         step_y = max(1, (by1 - by0) // 100)
@@ -224,13 +256,15 @@ def parse_volyn_png_bytes(img_bytes: bytes) -> dict[str, list[int]] | None:
                 samples += 1
                 if _is_table_pixel(*px[x, y]):
                     hits += 1
-            col_fill.append((hits / max(1, samples)) > 0.25)
+            col_fill.append((hits / max(1, samples)) > 0.30)
 
-        x_runs = _find_runs(col_fill, max_gap=max(6, w // 120), min_len=int(w * 0.45))
+        x_runs = _find_runs(col_fill, max_gap=max(6, w // 120), min_len=int(w * 0.55))
         if not x_runs:
             return None
         tx0, tx1 = x_runs[0]
+        table_widths.append(tx1 - tx0)
 
+        # Шукаємо чіткі рядки, розділені білими лініями сітки
         sample_x0 = tx0 + int((tx1 - tx0) * 0.20)
         row_flags: list[bool] = []
         for y in range(by0, by1):
@@ -240,23 +274,19 @@ def parse_volyn_png_bytes(img_bytes: bytes) -> dict[str, list[int]] | None:
                 samples += 1
                 if _is_table_pixel(*px[x, y]):
                     hits += 1
-            row_flags.append((hits / max(1, samples)) > 0.45)
+            row_flags.append((hits / max(1, samples)) > 0.55)
 
-        raw_rows = _find_runs(row_flags, max_gap=0, min_len=max(6, (by1 - by0) // 45))
+        raw_rows = _find_runs(row_flags, max_gap=0, min_len=max(8, (by1 - by0) // 35))
         abs_rows = [(by0 + r0, by0 + r1) for r0, r1 in raw_rows]
 
-        if len(abs_rows) >= 13:
-            data_rows = abs_rows[-12:]
-        elif len(abs_rows) == 12:
-            data_rows = abs_rows
-        else:
-            header_h = (by1 - by0) / 13.0
-            row_h = (by1 - by0 - header_h) / 12.0
-            data_rows = [
-                (int(by0 + header_h + i * row_h), int(by0 + header_h + (i + 1) * row_h))
-                for i in range(12)
-            ]
+        # ЖОРСТКА ПЕРЕВІРКА: має бути рівно 13 рядків (1 шапка + 12 підчерг) або 12 без шапки
+        if len(abs_rows) not in (12, 13):
+            return None
 
+        header_row = abs_rows[0] if len(abs_rows) == 13 else None
+        data_rows = abs_rows[-12:]
+
+        # Шукаємо чіткі вертикальні стовпці, розділені білими лініями сітки
         col_flags: list[bool] = []
         for x in range(tx0, tx1):
             hits = 0
@@ -266,154 +296,52 @@ def parse_volyn_png_bytes(img_bytes: bytes) -> dict[str, list[int]] | None:
                 samples += 1
                 if _is_table_pixel(*px[x, ymid]):
                     hits += 1
-            col_flags.append((hits / max(1, samples)) > 0.45)
+            col_flags.append((hits / max(1, samples)) > 0.55)
 
-        raw_cols = _find_runs(col_flags, max_gap=0, min_len=max(4, (tx1 - tx0) // 85))
+        raw_cols = _find_runs(col_flags, max_gap=0, min_len=max(6, (tx1 - tx0) // 70))
         abs_cols = [(tx0 + c0, tx0 + c1) for c0, c1 in raw_cols]
 
-        if len(abs_cols) >= 24:
-            data_cols = abs_cols[-24:]
-        else:
-            slots_x0 = tx0 + int((tx1 - tx0) * 0.095)
-            cw = (tx1 - slots_x0) / 24.0
-            data_cols = [(int(slots_x0 + c * cw), int(slots_x0 + (c + 1) * cw)) for c in range(24)]
+        # ЖОРСТКА ПЕРЕВІРКА: має бути 25-26 стовпців (Черга + Підчерга + 24 півгодинні слоти)
+        if len(abs_cols) not in (24, 25, 26):
+            return None
 
+        data_cols = abs_cols[-24:]
+
+        # Перевіряємо, що шапка таблиці дійсно темно-синя (мінімум 18 з 24 комірок)
+        if header_row is not None:
+            dark_headers = 0
+            for cx0, cx1 in data_cols:
+                avg = _sample_rect_rgb(px, cx0, header_row[0], cx1, header_row[1])
+                if avg and _is_dark_blue_cell(*avg):
+                    dark_headers += 1
+            if dark_headers < 18:
+                return None
+
+        # Перевіряємо, що клітинки таблиці належать палітрі Волиньобленерго (темно-сині або світло-сірі)
+        valid_palette_cells = 0
         for r_idx, (ry0, ry1) in enumerate(data_rows):
             q_code = SUBQUEUES[r_idx]
-            cy0 = ry0 + max(1, (ry1 - ry0) // 4)
-            cy1 = max(cy0 + 1, ry1 - max(1, (ry1 - ry0) // 4))
             for c_idx, (cx0, cx1) in enumerate(data_cols):
-                sx0 = cx0 + max(1, (cx1 - cx0) // 4)
-                sx1 = max(sx0 + 1, cx1 - max(1, (cx1 - cx0) // 4))
-                sr = sg = sb = cnt = 0
-                for y in range(cy0, cy1, 2):
-                    for x in range(sx0, sx1, 2):
-                        r, g, b = px[x, y]
-                        sr += r
-                        sg += g
-                        sb += b
-                        cnt += 1
-                if cnt == 0:
+                avg = _sample_rect_rgb(px, cx0, ry0, cx1, ry1)
+                if not avg:
                     continue
-                ar, ag, ab = sr / cnt, sg / cnt, sb / cnt
-                lum = 0.299 * ar + 0.587 * ag + 0.114 * ab
-                is_off = (lum < 155) and (ab - ar > 15)
+                is_off = _is_dark_blue_cell(*avg)
+                is_on = _is_light_blue_cell(*avg)
+                if is_off or is_on:
+                    valid_palette_cells += 1
                 result[q_code][half_idx * 24 + c_idx] = 1 if is_off else 0
+
+        if valid_palette_cells < 240:  # із 288 клітинок мінімум ~83% мають бути точних кольорів
+            return None
+
+    if len(table_widths) == 2 and abs(table_widths[0] - table_widths[1]) / max(table_widths) > 0.12:
+        return None
 
     return result
 
 
 # ==============================================================================
-# ДЖЕРЕЛО 1: ОФІЦІЙНИЙ API ВОЛИНЬОБЛЕНЕРГО (api-voe-poweron.inneti.net)
-# ==============================================================================
-
-def fetch_from_inneti_api(
-    session: requests.Session,
-    today_date: str,
-    tomorrow_date: str,
-) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, list[dict[str, str]], str | None]:
-    today_q: dict[str, list[int]] | None = None
-    tomorrow_q: dict[str, list[int]] | None = None
-    images: list[dict[str, str]] = []
-    seen_img_urls: set[str] = set()
-    update_str: str | None = None
-
-    endpoints = [
-        f"{INNETI_BASE}/api/menus?page=1&type=photo-grafic",
-        f"{INNETI_BASE}/api/menus?page=1",
-        f"{INNETI_BASE}/api/menus",
-    ]
-
-    for url in endpoints:
-        try:
-            resp = session.get(url, headers=HEADERS, timeout=20)
-            print(f"[INFO] inneti API {url} -> HTTP {resp.status_code}")
-            if resp.status_code != 200:
-                continue
-            data = resp.json()
-        except Exception as exc:
-            print(f"[WARN] inneti API помилка ({url}): {exc}")
-            continue
-
-        members = data.get("hydra:member") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-        if not isinstance(members, list):
-            members = [data] if isinstance(data, dict) else []
-
-        menu_items: list[dict[str, Any]] = []
-        for m in members:
-            if not isinstance(m, dict):
-                continue
-            if isinstance(m.get("menuItems"), list):
-                menu_items.extend([it for it in m["menuItems"] if isinstance(it, dict)])
-            else:
-                menu_items.append(m)
-
-        for item in menu_items:
-            name = str(item.get("name") or item.get("slug") or "")
-            raw_html = str(item.get("rawHtml") or item.get("description") or "")
-            plain_text = BeautifulSoup(raw_html, "html.parser").get_text("\n", strip=True) if raw_html else ""
-            item_date = (
-                extract_date_from_text(plain_text)
-                or extract_date_from_text(name)
-                or extract_date_from_text(str(item.get("date") or ""))
-            )
-
-            # Визначаємо день за назвою пункту меню (Today / Tomorrow)
-            low_name = name.lower()
-            is_today_item = (item_date == today_date) or ("today" in low_name or "сьогодні" in low_name)
-            is_tomorrow_item = (item_date == tomorrow_date) or ("tomorrow" in low_name or "завтра" in low_name)
-
-            # 1. Картинка графіка (imageUrl / rawMobileHtml / media URL)
-            for key in ("imageUrl", "image", "imageMobileUrl", "photo"):
-                val = item.get(key)
-                if isinstance(val, str) and val.strip():
-                    full_img = urljoin(INNETI_BASE + "/", val.strip())
-                    if full_img not in seen_img_urls:
-                        seen_img_urls.add(full_img)
-                        title = f"ГПВ ({'Завтра' if is_tomorrow_item else 'Сьогодні'})"
-                        if item_date:
-                            title = f"ГПВ на {item_date}"
-                        images.append({"title": title, "url": full_img})
-
-            # 2. Текстові інтервали з rawHtml (якщо є)
-            text_parsed = parse_text_intervals(plain_text)
-            if text_parsed:
-                if is_tomorrow_item and tomorrow_q is None:
-                    tomorrow_q = text_parsed
-                    print(f"[INFO] inneti rawHtml -> розпізнано графік на ЗАВТРА ({item_date})")
-                elif (is_today_item or today_q is None) and today_q is None:
-                    today_q = text_parsed
-                    print(f"[INFO] inneti rawHtml -> розпізнано графік на СЬОГОДНІ ({item_date})")
-
-            # 3. Якщо тексту немає, пробуємо розпізнати PNG напряму
-            if not text_parsed and images:
-                last_img = images[-1]["url"]
-                try:
-                    img_resp = session.get(last_img, headers=HEADERS, timeout=25)
-                    if img_resp.status_code == 200 and len(img_resp.content) > 5000:
-                        png_parsed = parse_volyn_png_bytes(img_resp.content)
-                        if png_parsed:
-                            if is_tomorrow_item and tomorrow_q is None:
-                                tomorrow_q = png_parsed
-                                print(f"[INFO] inneti PNG -> розпізнано графік на ЗАВТРА ({last_img})")
-                            elif today_q is None:
-                                today_q = png_parsed
-                                print(f"[INFO] inneti PNG -> розпізнано графік на СЬОГОДНІ ({last_img})")
-                except Exception as exc:
-                    print(f"[WARN] Помилка PNG {last_img}: {exc}")
-
-            upd = item.get("updatedAt") or item.get("createdAt")
-            if upd and not update_str:
-                update_str = str(upd)
-
-        if today_q or tomorrow_q or images:
-            break
-
-    return today_q, tomorrow_q, images[:4], update_str
-
-
-# ==============================================================================
-# ДЖЕРЕЛО 2: ВІДКРИТІ GITHUB-РЕПОЗИТОРІЇ (oldevnet/eos_ua, OE_OUTAGE_DATA)
+# ДЖЕРЕЛО 1: ПРЯМІ JSON-ДЗЕРКАЛА (raw.githubusercontent.com — без rate limit!)
 # ==============================================================================
 
 def map_status_to_half_hours(status: Any) -> tuple[int, int]:
@@ -434,10 +362,7 @@ def map_status_to_half_hours(status: Any) -> tuple[int, int]:
 
 
 def parse_queue_schedule_value(val: Any) -> list[int] | None:
-    """Перетворює будь-який формат однієї черги (dict 1..24, list 48/24, список інтервалів) у 48 слотів."""
-    # Варіант 1: словник { "1": "yes", "2": "no", ... } або { "00:00": 1, ... }
     if isinstance(val, dict):
-        # Перевіряємо вкладені обгортки
         for nested_key in ("hours", "slots", "intervals", "schedule"):
             if nested_key in val:
                 res = parse_queue_schedule_value(val[nested_key])
@@ -448,7 +373,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
         if numeric_keys:
             slots = empty_slots()
             if max(numeric_keys) > 24:
-                # Півгодинні індекси 0..47 або 1..48
                 one_based = (0 not in numeric_keys and min(numeric_keys) >= 1)
                 for k, st in val.items():
                     if not str(k).isdigit():
@@ -458,7 +382,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
                         slots[idx] = map_status_to_half_hours(st)[0]
                 return slots
             else:
-                # Годинні індекси 0..23 або 1..24
                 one_based = (0 not in numeric_keys and min(numeric_keys) >= 1)
                 for k, st in val.items():
                     if not str(k).isdigit():
@@ -470,7 +393,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
                         slots[h_idx * 2 + 1] = b
                 return slots
 
-        # Ключі у форматі "08:00" або "08:00-09:00"
         slots = empty_slots()
         matched_time = False
         for k, st in val.items():
@@ -484,7 +406,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
             return slots
         return None
 
-    # Варіант 2: масив
     if isinstance(val, list):
         if len(val) == 48 and all(isinstance(x, (int, float, str, bool)) for x in val):
             return [map_status_to_half_hours(x)[0] for x in val]
@@ -495,7 +416,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
                 slots[h_idx * 2] = a
                 slots[h_idx * 2 + 1] = b
             return slots
-        # Список інтервалів: ["08:00-10:30", ...] або [{"start": "08:00", "end": "10:30"}]
         slots = empty_slots()
         any_interval = False
         for item in val:
@@ -510,7 +430,6 @@ def parse_queue_schedule_value(val: Any) -> list[int] | None:
                 st_raw = item.get("type") or item.get("status") or item.get("state") or 1
                 state = 2 if str(st_raw).lower() in ("maybe", "possible", "2") else 1
                 if isinstance(s_val, (int, float)) and isinstance(e_val, (int, float)):
-                    # Якщо в хвилинах (0..1440) або годинах (0..24)
                     if e_val > 24:
                         apply_time_range(slots, int(s_val) // 60, int(s_val) % 60, int(e_val) // 60, int(e_val) % 60, state)
                     else:
@@ -548,7 +467,6 @@ def parse_generic_schedule_json(
     today_date: str,
     tomorrow_date: str,
 ) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, str | None]:
-    """Універсальний парсер для форматів Baskerville / OE_OUTAGE_DATA / eos_ua."""
     if not isinstance(payload, dict):
         return None, None, None
 
@@ -561,7 +479,6 @@ def parse_generic_schedule_json(
             update_label = payload[k].strip()
             break
 
-    # 1. Формат fact.data (Baskerville42 / OE_OUTAGE_DATA / eos_ua)
     fact = payload.get("fact")
     if isinstance(fact, dict):
         if isinstance(fact.get("update"), str):
@@ -589,7 +506,6 @@ def parse_generic_schedule_json(
         if today_q or tomorrow_q:
             return today_q, tomorrow_q, update_label
 
-    # 2. Формат із ключами today / tomorrow або датами у верхніх рівнях / schedules / days / data
     containers = [payload]
     for sub in ("days", "schedules", "schedule", "data", "dates"):
         if isinstance(payload.get(sub), dict):
@@ -624,59 +540,48 @@ def parse_generic_schedule_json(
     return today_q, tomorrow_q, update_label
 
 
-def fetch_from_github_repos(
+def fetch_from_direct_json(
     session: requests.Session,
     today_date: str,
     tomorrow_date: str,
 ) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, str, str | None]:
-    for repo in GITHUB_DATA_REPOS:
-        for branch in ("main", "master"):
-            tree_url = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
-            try:
-                r = session.get(tree_url, headers=HEADERS, timeout=20)
-                if r.status_code != 200:
-                    continue
-                tree = r.json().get("tree", [])
-                json_paths = [
-                    item["path"]
-                    for item in tree
-                    if isinstance(item, dict)
-                    and str(item.get("path", "")).lower().endswith(".json")
-                    and any(tok in str(item.get("path", "")).lower() for tok in ("volyn", "lutsk", "vl_", "/vl."))
-                ]
-                print(f"[INFO] Репозиторій {repo} ({branch}): знайдено файлів Волині = {json_paths}")
-
-                for rel_path in json_paths:
-                    raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{rel_path}"
-                    try:
-                        fr = session.get(raw_url, headers=HEADERS, timeout=20)
-                        if fr.status_code != 200:
-                            continue
-                        payload = fr.json()
-                        tq, tmq, upd = parse_generic_schedule_json(payload, today_date, tomorrow_date)
-                        if tq or tmq:
-                            print(f"[INFO] Успішно отримано графік із {repo}/{rel_path} (today={tq is not None}, tomorrow={tmq is not None})")
-                            return tq, tmq, f"{repo} ({rel_path})", upd
-                        else:
-                            keys_preview = list(payload.keys())[:8] if isinstance(payload, dict) else type(payload).__name__
-                            print(f"[INFO] Файл {repo}/{rel_path} прочитано, але дат {today_date}/{tomorrow_date} не знайдено. Ключі: {keys_preview}")
-                    except Exception as exc:
-                        print(f"[WARN] Помилка читання {raw_url}: {exc}")
-                break
-            except Exception as exc:
-                print(f"[WARN] Помилка GitHub tree {repo}: {exc}")
-
+    for source_name, raw_url in DIRECT_JSON_SOURCES:
+        try:
+            resp = session.get(raw_url, headers=HEADERS, timeout=20)
+            print(f"[INFO] Прямий JSON {source_name} -> HTTP {resp.status_code}")
+            if resp.status_code != 200:
+                continue
+            payload = resp.json()
+            tq, tmq, upd = parse_generic_schedule_json(payload, today_date, tomorrow_date)
+            if tq or tmq:
+                print(f"[INFO] Успішно отримано графік із {source_name} (today={tq is not None}, tomorrow={tmq is not None})")
+                return tq, tmq, source_name, upd
+        except Exception as exc:
+            print(f"[WARN] Помилка {source_name}: {exc}")
     return None, None, "", None
 
 
+def fetch_direct_images(session: requests.Session) -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    for title, img_url in DIRECT_IMAGE_CANDIDATES:
+        try:
+            r = session.head(img_url, headers=HEADERS, timeout=10, allow_redirects=True)
+            if r.status_code == 200:
+                found.append({"title": title, "url": img_url})
+        except Exception:
+            pass
+    return found
+
+
 # ==============================================================================
-# ДЖЕРЕЛО 3: ПУБЛІЧНИЙ TELEGRAM-КАНАЛ ВОЛИНЬОБЛЕНЕРГО
+# ДЖЕРЕЛО 2 (РЕЗЕРВ): ПУБЛІЧНИЙ TELEGRAM-КАНАЛ ВОЛИНЬОБЛЕНЕРГО
 # ==============================================================================
 
 def fetch_from_telegram(
     session: requests.Session,
     today_date: str,
     tomorrow_date: str,
+    current_year: int,
 ) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, list[dict[str, str]]]:
     today_q: dict[str, list[int]] | None = None
     tomorrow_q: dict[str, list[int]] | None = None
@@ -690,31 +595,53 @@ def fetch_from_telegram(
 
         soup = BeautifulSoup(resp.text, "html.parser")
         messages = soup.select(".tgme_widget_message_wrap")
-        # Проходимо від найновіших повідомлень до старіших
-        for msg in reversed(messages[-12:]):
+
+        schedule_keywords = ("гпв", "графік", "погодинн", "відключен", "підчерг", "черг")
+
+        for msg in reversed(messages[-15:]):
             text_el = msg.select_one(".tgme_widget_message_text")
             msg_text = text_el.get_text("\n", strip=True) if text_el else ""
-            msg_date = extract_date_from_text(msg_text)
+            low_text = msg_text.lower()
 
-            # Шукаємо фото в повідомленні (background-image:url('...'))
+            # Ігноруємо звичайні новини/привітання без згадки графіка відключень
+            if msg_text and not any(kw in low_text for kw in schedule_keywords):
+                continue
+
+            msg_date = extract_date_from_text(msg_text, default_year=current_year)
+            if not msg_date:
+                time_el = msg.select_one("time[datetime]")
+                if time_el and time_el.get("datetime"):
+                    try:
+                        dt = datetime.fromisoformat(time_el["datetime"].replace("Z", "+00:00")).astimezone(KYIV_TZ)
+                        if "завтра" in low_text:
+                            msg_date = (dt + timedelta(days=1)).strftime("%Y-%m-%d")
+                        elif "сьогодні" in low_text:
+                            msg_date = dt.strftime("%Y-%m-%d")
+                    except Exception:
+                        pass
+
             photo_urls = re.findall(r"url\(['\"]?(https?://[^'\"\)]+)['\"]?\)", str(msg))
             for p_url in photo_urls:
-                if "avatar" in p_url.lower() or "emoji" in p_url.lower():
+                if any(tok in p_url.lower() for tok in ("avatar", "emoji", "sticker")):
                     continue
                 try:
                     img_r = session.get(p_url, headers=HEADERS, timeout=20)
-                    if img_r.status_code != 200 or len(img_r.content) < 8000:
+                    if img_r.status_code != 200 or len(img_r.content) < 15000:
                         continue
                     parsed = parse_volyn_png_bytes(img_r.content)
-                    if parsed:
-                        title = f"Telegram ГПВ ({msg_date or today_date})"
-                        images.append({"title": title, "url": p_url})
-                        if msg_date == tomorrow_date and tomorrow_q is None:
-                            tomorrow_q = parsed
-                            print(f"[INFO] Telegram PNG -> розпізнано ЗАВТРА ({msg_date})")
-                        elif today_q is None:
-                            today_q = parsed
-                            print(f"[INFO] Telegram PNG -> розпізнано СЬОГОДНІ ({msg_date})")
+                    if not parsed:
+                        continue
+
+                    title = f"Telegram ГПВ ({msg_date or 'актуальний'})"
+                    images.append({"title": title, "url": p_url})
+
+                    # Приймаємо розпізнану картинку ТІЛЬКИ якщо її дата точно збігається!
+                    if msg_date == tomorrow_date and tomorrow_q is None:
+                        tomorrow_q = parsed
+                        print(f"[INFO] Telegram PNG -> підтверджено таблицю на ЗАВТРА ({msg_date})")
+                    elif msg_date == today_date and today_q is None:
+                        today_q = parsed
+                        print(f"[INFO] Telegram PNG -> підтверджено таблицю на СЬОГОДНІ ({msg_date})")
                 except Exception:
                     pass
 
@@ -760,7 +687,7 @@ def main() -> None:
     now = datetime.now(KYIV_TZ)
     today_date = now.strftime("%Y-%m-%d")
     tomorrow_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    print(f"[INFO] Запуск парсера v3: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
+    print(f"[INFO] Запуск парсера v4: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
 
     existing = load_existing()
     session = requests.Session()
@@ -771,42 +698,34 @@ def main() -> None:
     sources: list[str] = []
     source_update: str | None = None
 
-    # 1. Офіційний API Волиньобленерго (inneti.net)
-    in_today, in_tomorrow, in_images, in_upd = fetch_from_inneti_api(session, today_date, tomorrow_date)
-    if in_images:
-        official_images.extend(in_images)
-    if in_today:
-        today_queues = in_today
-        sources.append("Волиньобленерго API")
-    if in_tomorrow:
-        tomorrow_queues = in_tomorrow
-        if "Волиньобленерго API" not in sources:
-            sources.append("Волиньобленерго API")
-    if in_upd:
-        source_update = in_upd
-
-    # 2. Відкриті GitHub-дзеркала (oldevnet/eos_ua, OE_OUTAGE_DATA)
-    if today_queues is None or tomorrow_queues is None:
-        gh_today, gh_tomorrow, gh_src, gh_upd = fetch_from_github_repos(session, today_date, tomorrow_date)
-        if gh_today and today_queues is None:
-            today_queues = gh_today
+    # 1. Прямі JSON-джерела (oldevnet/eos_ua, OE_OUTAGE_DATA, outage-data-ua) — без api.github.com!
+    gh_today, gh_tomorrow, gh_src, gh_upd = fetch_from_direct_json(session, today_date, tomorrow_date)
+    if gh_today is not None:
+        today_queues = gh_today
+        sources.append(gh_src)
+    if gh_tomorrow is not None:
+        tomorrow_queues = gh_tomorrow
+        if gh_src not in sources:
             sources.append(gh_src)
-        if gh_tomorrow and tomorrow_queues is None:
-            tomorrow_queues = gh_tomorrow
-            if gh_src not in sources:
-                sources.append(gh_src)
-        if gh_upd and not source_update:
-            source_update = gh_upd
+    if gh_upd:
+        source_update = gh_upd
 
-    # 3. Офіційний Telegram-канал Волиньобленерго (якщо даних ще бракує)
+    # Офіційні картинки з eos_ua (якщо доступні)
+    direct_imgs = fetch_direct_images(session)
+    if direct_imgs:
+        official_images.extend(direct_imgs)
+
+    # 2. Резерв: Telegram Волиньобленерго (тільки якщо даних ще бракує або немає картинок)
     if today_queues is None or not official_images:
-        tg_today, tg_tomorrow, tg_images = fetch_from_telegram(session, today_date, tomorrow_date)
+        tg_today, tg_tomorrow, tg_images = fetch_from_telegram(
+            session, today_date, tomorrow_date, now.year
+        )
         if tg_images and not official_images:
             official_images.extend(tg_images)
-        if tg_today and today_queues is None:
+        if tg_today is not None and today_queues is None:
             today_queues = tg_today
             sources.append("Telegram Волиньобленерго")
-        if tg_tomorrow and tomorrow_queues is None:
+        if tg_tomorrow is not None and tomorrow_queues is None:
             tomorrow_queues = tg_tomorrow
             if "Telegram Волиньобленерго" not in sources:
                 sources.append("Telegram Волиньобленерго")
