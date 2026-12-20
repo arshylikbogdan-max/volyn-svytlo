@@ -3,12 +3,16 @@
   "operator": "ПрАТ «Волиньобленерго»",
   "source_url": "https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/hrafik-vidkliuchen/#gsc.tab=0",
   "data_source": "oldevnet/eos_ua (data/Volynoblenerho.json)",
-  "updated_at": "2026-12-20T14:43:29+02:00",
+  "updated_at": "2026-12-20T14:45:10+02:00",
   "status_message": "Оновлено: 20.12.2026 13:38",
   "official_images": [
     {
-      "title": "Telegram ГПВ (2026-12-20)",
-      "url": "https://cdn4.telesco.pe/file/Mp6KcfLRJrqWNSw1Io2bAbGxVIDiY_dW-1ARnxK5Bv8DxBVH_IuaQFesHS0N35OyDGNNwgJsj8f6vIx4PZizTE3mG84zuqu52BUegpVXG8zZMNKzRxSO_-yTWrPIhvn9KTjxDJonVa5Gig4jaZeSS8eMcsD3-1VrF_kaS5tXbLwCle534MJYEXpa34EtLJG8cb5cbj6xxiuKSn_FCRmdXmIu27uvaqCFEDb6YIPts-Tz16LEMn18X2GgFDbIel3WyttRfelHk-Bx8erx4Phj6KfaQrwBN3DG5qAw4nbaQpV2jGH-jXj2tSg6AFYb1dMoPYuarTPuZNbATsPdpflv2g.jpg"
+      "title": "Офіційний графік (Сьогодні)",
+      "url": "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-today.png"
+    },
+    {
+      "title": "Офіційний графік (Завтра)",
+      "url": "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-tomorrow.png"
     }
   ],
   "subqueues": [
