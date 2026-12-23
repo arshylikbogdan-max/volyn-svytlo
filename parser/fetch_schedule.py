@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """
-Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v5 — з опціональними push-сповіщеннями для iOS через ntfy/Telegram).
-Виправлено «плаваючий» баг із фейковими 19+ год відключень:
-1. Забирає JSON напряму з raw.githubusercontent.com (oldevnet/eos_ua тощо)
-   без лімітованого api.github.com (який на GitHub Actions періодично давав 403).
+Авто-парсер графіків відключень ПрАТ «Волиньобленерго» (v6 — мульти-джерельне опитування за свіжістю + push-сповіщення).
+Особливості:
+1. Опитує УСІ доступні джерела з cache-buster (?t=...) та Cache-Control: no-cache
+   (офіційний бекенд api-voe-poweron.inneti.net, JSON-дзеркала на raw.githubusercontent.com
+   та публічний Telegram), порівнює реальні мітки часу оновлення й обирає найсвіжіший графік.
 2. Жорстко перевіряє геометрію та кольори таблиці в PNG (13 рядків x 26 стовпців,
-   темна шапка, світлі підписи черг) — випадкові сині банери з Telegram більше
-   ніколи не розпізнаються як графік відключень.
-3. Фільтрує пости Telegram за ключовими словами ГПВ та датою.
+   темна шапка, палітра клітинок) — випадкові банери з Telegram ніколи не розпізнаються як ГПВ.
+3. Логує статус, час оновлення (update) та години відключень (1.1, 3.2, 5.1) для кожного джерела і переможця.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 import hashlib
 import io
 import json
 import os
 import re
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -33,6 +36,9 @@ OFFICIAL_PAGE_URL = (
     "hrafik-vidkliuchen/"
 )
 OFFICIAL_PAGE_DISPLAY_URL = OFFICIAL_PAGE_URL + "#gsc.tab=0"
+OFFICIAL_API_BASE_URL = "https://api-voe-poweron.inneti.net"
+OFFICIAL_ARCHIVE_API_URL = f"{OFFICIAL_API_BASE_URL}/api/archive_gpv_graphs"
+OFFICIAL_OPTIONS_API_URL = f"{OFFICIAL_API_BASE_URL}/api/options"
 TELEGRAM_PUBLIC_URL = "https://t.me/s/energy_volyn_official"
 
 SUBQUEUES = [
@@ -44,25 +50,28 @@ SUBQUEUES = [
     "6.1", "6.2",
 ]
 
-# Прямі raw-посилання (не мають 60 req/hr ліміту api.github.com)
-DIRECT_JSON_SOURCES = [
+# Прямі raw-посилання (не мають 60 req/hr ліміту api.github.com): (назва, url, пріоритет при рівному часі)
+DIRECT_JSON_SOURCES: list[tuple[str, str, int]] = [
     (
         "oldevnet/eos_ua (data/Volynoblenerho.json)",
         "https://raw.githubusercontent.com/oldevnet/eos_ua/main/data/Volynoblenerho.json",
+        30,
     ),
     (
         "yaroslav2901/OE_OUTAGE_DATA (data/Volynoblenerho.json)",
         "https://raw.githubusercontent.com/yaroslav2901/OE_OUTAGE_DATA/main/data/Volynoblenerho.json",
+        20,
     ),
     (
-        "Baskerville42/outage-data-ua (volynoblenergo.json)",
-        "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/volynoblenergo.json",
+        "Baskerville42/outage-data-ua (data/volyn.json)",
+        "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/volyn.json",
+        40,
     ),
 ]
 
 DIRECT_IMAGE_CANDIDATES = [
-    ("Офіційний графік (Сьогодні)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-today.png"),
-    ("Офіційний графік (Завтра)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-tomorrow.png"),
+    ("today", "Офіційний графік (Сьогодні)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-today.png"),
+    ("tomorrow", "Офіційний графік (Завтра)", "https://raw.githubusercontent.com/oldevnet/eos_ua/main/images/Volynoblenerho/gpv-all-tomorrow.png"),
 ]
 
 HEADERS = {
@@ -73,9 +82,16 @@ HEADERS = {
     ),
     "Accept": "application/json, text/html, */*;q=0.8",
     "Accept-Language": "uk-UA,uk;q=0.9,en;q=0.5",
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
 }
 
 OUTPUT_PATH = Path(__file__).resolve().parent.parent / "data" / "schedule.json"
+
+
+def with_cache_buster(url: str) -> str:
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}t={int(time.time() * 1000)}"
 
 
 def empty_slots() -> list[int]:
@@ -462,6 +478,311 @@ def parse_queues_dict(obj: Any) -> dict[str, list[int]] | None:
     return parsed if matched >= 3 else None
 
 
+@dataclass
+class SourceCandidate:
+    name: str
+    priority: int
+    status: str
+    today_queues: dict[str, list[int]] | None = None
+    tomorrow_queues: dict[str, list[int]] | None = None
+    update_label: str | None = None
+    update_dt: datetime | None = None
+    today_update_dt: datetime | None = None
+    today_update_label: str | None = None
+    tomorrow_update_dt: datetime | None = None
+    tomorrow_update_label: str | None = None
+    images: list[dict[str, str]] = field(default_factory=list)
+
+
+def parse_update_timestamp(raw_upd: str | None, now: datetime) -> tuple[datetime | None, str | None]:
+    """
+    Парсить реальну мітку часу оновлення (fact.update / ISO-8601 / дата поста) у Europe/Kyiv.
+    Повертає (datetime з точністю до хвилини для чесного порівняння джерел, відформатований рядок DD.MM.YYYY HH:MM).
+    """
+    if not raw_upd or not isinstance(raw_upd, str):
+        return None, None
+    s = raw_upd.strip()
+    if not s:
+        return None, None
+
+    dt: datetime | None = None
+
+    # 1. Формат DD.MM.YYYY HH:MM[:SS] (стандарт fact.update)
+    m_ua = re.search(r"(\d{2})[./](\d{2})[./](20\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+    if m_ua:
+        try:
+            dt = datetime(
+                int(m_ua.group(3)),
+                int(m_ua.group(2)),
+                int(m_ua.group(1)),
+                int(m_ua.group(4)),
+                int(m_ua.group(5)),
+                int(m_ua.group(6) or 0),
+                tzinfo=KYIV_TZ,
+            )
+        except ValueError:
+            dt = None
+
+    # 2. Формат YYYY-MM-DD HH:MM[:SS] (без часової зони — вважаємо київським часом)
+    if dt is None and "T" not in s:
+        m_iso_local = re.search(r"(20\d{2})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?", s)
+        if m_iso_local:
+            try:
+                dt = datetime(
+                    int(m_iso_local.group(1)),
+                    int(m_iso_local.group(2)),
+                    int(m_iso_local.group(3)),
+                    int(m_iso_local.group(4)),
+                    int(m_iso_local.group(5)),
+                    int(m_iso_local.group(6) or 0),
+                    tzinfo=KYIV_TZ,
+                )
+            except ValueError:
+                dt = None
+
+    # 3. ISO-8601 із часовою зоною (наприклад, 2026-12-22T18:34:56+00:00 або ...Z)
+    if dt is None:
+        try:
+            parsed_iso = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            dt = parsed_iso.astimezone(KYIV_TZ) if parsed_iso.tzinfo else parsed_iso.replace(tzinfo=KYIV_TZ)
+        except ValueError:
+            dt = None
+
+    if dt is None:
+        return None, s
+
+    cmp_dt = dt.replace(second=0, microsecond=0)
+    # Захист від зламаних годинників із «майбутнім» часом (> +15 хв)
+    if cmp_dt > now + timedelta(minutes=15):
+        return None, s
+
+    return cmp_dt, cmp_dt.strftime("%d.%m.%Y %H:%M")
+
+
+def summarize_hours(queues: dict[str, list[int]] | None) -> str:
+    if not queues:
+        return "немає"
+    parts = [f"{q}={sum(1 for x in queues.get(q, []) if x == 1) * 0.5:g}г" for q in ("1.1", "3.2", "5.1")]
+    return ", ".join(parts)
+
+
+def log_source_candidate(c: SourceCandidate) -> None:
+    print(
+        f"[SOURCE] {c.name} | статус={c.status} | "
+        f"update={c.update_label or 'немає'} | "
+        f"сьогодні=[{summarize_hours(c.today_queues)}] | "
+        f"завтра=[{summarize_hours(c.tomorrow_queues)}]"
+    )
+
+
+# ==============================================================================
+# ДЖЕРЕЛО 0: ОФІЦІЙНИЙ БЕКЕНД ВОЛИНЬОБЛЕНЕРГО (api-voe-poweron.inneti.net)
+# ==============================================================================
+
+def _find_option_value(obj: Any, target_key: str) -> str | None:
+    if isinstance(obj, dict):
+        if "value" in obj and (not target_key or obj.get("option_key", target_key) == target_key):
+            val = obj.get("value")
+            return val.strip() if isinstance(val, str) else None
+        for v in obj.values():
+            res = _find_option_value(v, target_key)
+            if res is not None:
+                return res
+    elif isinstance(obj, list):
+        for item in obj:
+            res = _find_option_value(item, target_key)
+            if res is not None:
+                return res
+    return None
+
+
+def fetch_from_official_api(
+    session: requests.Session,
+    today_date: str,
+    tomorrow_date: str,
+    now: datetime,
+) -> SourceCandidate:
+    """
+    Опитує офіційний бекенд PowerOn ПрАТ «Волиньобленерго» (api-voe-poweron.inneti.net),
+    завантажує оригінальні PNG-таблиці ГПВ за сьогодні/завтра та перевіряє їх через parse_volyn_png_bytes.
+    """
+    source_name = "Волиньобленерго API (api-voe-poweron.inneti.net)"
+    cand = SourceCandidate(name=source_name, priority=50, status="не перевірено")
+    api_headers = {
+        **HEADERS,
+        "Accept": "application/ld+json, application/json;q=0.9, */*;q=0.8",
+    }
+
+    try:
+        rows: list[dict[str, Any]] = []
+        total_items: int | None = None
+        last_http_code = 0
+
+        for page in (1, 2):
+            arch_url = (
+                f"{OFFICIAL_ARCHIVE_API_URL}"
+                f"?dateGraph[after]={today_date}&dateGraph[before]={tomorrow_date}&page={page}"
+            )
+            resp = session.get(with_cache_buster(arch_url), headers=api_headers, timeout=20)
+            last_http_code = resp.status_code
+            if resp.status_code != 200:
+                break
+            payload = resp.json()
+            if isinstance(payload, dict):
+                member = payload.get("hydra:member")
+                if isinstance(member, list):
+                    rows.extend(x for x in member if isinstance(x, dict))
+                if isinstance(payload.get("hydra:totalItems"), int):
+                    total_items = payload["hydra:totalItems"]
+            elif isinstance(payload, list):
+                rows.extend(x for x in payload if isinstance(x, dict))
+                break
+
+            if not rows or (total_items is not None and len(rows) >= total_items):
+                break
+
+        if last_http_code == 200:
+            by_date: dict[str, list[tuple[int, datetime | None, str | None, str]]] = {
+                today_date: [],
+                tomorrow_date: [],
+            }
+            for row in rows:
+                d_str = extract_date_from_text(str(row.get("dateGraph", "")))
+                if d_str not in by_date:
+                    continue
+                row_id = int(row["id"]) if str(row.get("id", "")).isdigit() else 0
+                img_obj = row.get("imageUrl") or row.get("imageMobileUrl")
+                content_url = (
+                    img_obj.get("contentUrl")
+                    if isinstance(img_obj, dict)
+                    else (img_obj if isinstance(img_obj, str) else None)
+                )
+                if not content_url or not isinstance(content_url, str):
+                    continue
+
+                # imageUrl.uploadTimestamp зберігається в реальному UTC;
+                # dateCreate у БД інколи має київський час із міткою +00:00, тому пріоритет у uploadTimestamp
+                upload_raw = img_obj.get("uploadTimestamp") if isinstance(img_obj, dict) else None
+                u_dt, u_lbl = parse_update_timestamp(upload_raw, now)
+                if u_dt is None and isinstance(row.get("dateCreate"), str):
+                    local_raw = re.sub(r"(Z|[+-]\d{2}:\d{2})$", "", row["dateCreate"].strip()).replace("T", " ")
+                    u_dt, u_lbl = parse_update_timestamp(local_raw, now)
+
+                by_date[d_str].append((row_id, u_dt, u_lbl, content_url))
+
+            parsed_updates: list[tuple[datetime, str]] = []
+            for target_day, day_title, is_today in (
+                (today_date, "Офіційний графік (Сьогодні)", True),
+                (tomorrow_date, "Офіційний графік (Завтра)", False),
+            ):
+                entries = by_date[target_day]
+                if not entries:
+                    continue
+                entries.sort(
+                    key=lambda item: (
+                        item[1].timestamp() if item[1] is not None else 0.0,
+                        item[0],
+                    ),
+                    reverse=True,
+                )
+                _, best_dt, best_lbl, rel_path = entries[0]
+                clean_img_url = urljoin(OFFICIAL_API_BASE_URL, rel_path)
+                img_resp = session.get(with_cache_buster(clean_img_url), headers=HEADERS, timeout=20)
+                if img_resp.status_code != 200 or len(img_resp.content) < 15000:
+                    continue
+                parsed_q = parse_volyn_png_bytes(img_resp.content)
+                if not parsed_q:
+                    continue
+
+                if best_dt is None and img_resp.headers.get("Last-Modified"):
+                    try:
+                        lm_dt = parsedate_to_datetime(img_resp.headers["Last-Modified"]).astimezone(KYIV_TZ)
+                        best_dt = lm_dt.replace(second=0, microsecond=0)
+                        best_lbl = best_dt.strftime("%d.%m.%Y %H:%M")
+                    except Exception:
+                        pass
+
+                cand.images.append({"title": day_title, "url": clean_img_url})
+                if is_today:
+                    cand.today_queues = parsed_q
+                    cand.today_update_dt = best_dt
+                    cand.today_update_label = best_lbl
+                else:
+                    cand.tomorrow_queues = parsed_q
+                    cand.tomorrow_update_dt = best_dt
+                    cand.tomorrow_update_label = best_lbl
+
+                if best_dt and best_lbl:
+                    parsed_updates.append((best_dt, best_lbl))
+
+            if parsed_updates:
+                parsed_updates.sort(key=lambda x: x[0])
+                cand.update_dt, cand.update_label = parsed_updates[-1]
+
+            cand.status = "HTTP 200" if (cand.today_queues or cand.tomorrow_queues) else "HTTP 200 (немає графіків)"
+            log_source_candidate(cand)
+            return cand
+
+        # Резервний ендпойнт /api/options, якщо /api/archive_gpv_graphs повернув помилку
+        opt_updates: list[tuple[datetime, str]] = []
+        opt_status = f"HTTP {last_http_code}"
+        for opt_key, day_title, is_today in (
+            ("pw_gpv_image_today", "Офіційний графік (Сьогодні)", True),
+            ("pw_gpv_image_tomorrow", "Офіційний графік (Завтра)", False),
+        ):
+            opt_url = f"{OFFICIAL_OPTIONS_API_URL}?option_key={opt_key}"
+            r_opt = session.get(with_cache_buster(opt_url), headers=api_headers, timeout=15)
+            opt_status = f"HTTP {r_opt.status_code}"
+            if r_opt.status_code != 200:
+                continue
+            rel_val = _find_option_value(r_opt.json(), opt_key)
+            if not rel_val:
+                continue
+            clean_img_url = urljoin(OFFICIAL_API_BASE_URL, rel_val)
+            img_resp = session.get(with_cache_buster(clean_img_url), headers=HEADERS, timeout=20)
+            if img_resp.status_code != 200 or len(img_resp.content) < 15000:
+                continue
+            parsed_q = parse_volyn_png_bytes(img_resp.content)
+            if not parsed_q:
+                continue
+
+            u_dt: datetime | None = None
+            u_lbl: str | None = None
+            if img_resp.headers.get("Last-Modified"):
+                try:
+                    lm_dt = parsedate_to_datetime(img_resp.headers["Last-Modified"]).astimezone(KYIV_TZ)
+                    u_dt = lm_dt.replace(second=0, microsecond=0)
+                    u_lbl = u_dt.strftime("%d.%m.%Y %H:%M")
+                except Exception:
+                    pass
+
+            cand.images.append({"title": day_title, "url": clean_img_url})
+            if is_today:
+                cand.today_queues = parsed_q
+                cand.today_update_dt = u_dt
+                cand.today_update_label = u_lbl
+            else:
+                cand.tomorrow_queues = parsed_q
+                cand.tomorrow_update_dt = u_dt
+                cand.tomorrow_update_label = u_lbl
+            if u_dt and u_lbl:
+                opt_updates.append((u_dt, u_lbl))
+
+        if opt_updates:
+            opt_updates.sort(key=lambda x: x[0])
+            cand.update_dt, cand.update_label = opt_updates[-1]
+        cand.status = opt_status
+    except Exception as exc:
+        cand.status = f"ПОМИЛКА ({type(exc).__name__}: {exc})"
+
+    log_source_candidate(cand)
+    return cand
+
+
+# ==============================================================================
+# ДЖЕРЕЛО 1: УСІ JSON-ДЗЕРКАЛА (raw.githubusercontent.com — без зупинки на першому!)
+# ==============================================================================
+
 def parse_generic_schedule_json(
     payload: Any,
     today_date: str,
@@ -474,15 +795,12 @@ def parse_generic_schedule_json(
     tomorrow_q: dict[str, list[int]] | None = None
     update_label: str | None = None
 
-    for k in ("update", "updated_at", "updatedAt", "lastUpdated", "last_update"):
-        if isinstance(payload.get(k), str) and payload[k].strip():
-            update_label = payload[k].strip()
-            break
-
     fact = payload.get("fact")
     if isinstance(fact, dict):
-        if isinstance(fact.get("update"), str):
-            update_label = fact["update"]
+        # ВАЖЛИВО: для схеми з fact беремо ТІЛЬКИ fact.update (реальний час публікації обленерго),
+        # а НЕ top-level lastUpdated (який деякі дзеркала перезаписують кожні 5 хв під час cron)
+        if isinstance(fact.get("update"), str) and fact["update"].strip():
+            update_label = fact["update"].strip()
         data_map = fact.get("data")
         if isinstance(data_map, dict):
             for day_key, queues_obj in data_map.items():
@@ -505,6 +823,11 @@ def parse_generic_schedule_json(
                         tomorrow_q = q_map
         if today_q or tomorrow_q:
             return today_q, tomorrow_q, update_label
+
+    for k in ("update", "updated_at", "updatedAt", "last_update"):
+        if isinstance(payload.get(k), str) and payload[k].strip():
+            update_label = payload[k].strip()
+            break
 
     containers = [payload]
     for sub in ("days", "schedules", "schedule", "data", "dates"):
@@ -540,32 +863,58 @@ def parse_generic_schedule_json(
     return today_q, tomorrow_q, update_label
 
 
-def fetch_from_direct_json(
+def fetch_all_direct_json(
     session: requests.Session,
     today_date: str,
     tomorrow_date: str,
-) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, str, str | None]:
-    for source_name, raw_url in DIRECT_JSON_SOURCES:
+    now: datetime,
+) -> list[SourceCandidate]:
+    """
+    Опитує УСІ JSON-дзеркала без раннього виходу на першому HTTP 200.
+    """
+    results: list[SourceCandidate] = []
+    for source_name, raw_url, priority in DIRECT_JSON_SOURCES:
+        cand = SourceCandidate(name=source_name, priority=priority, status="не перевірено")
         try:
-            resp = session.get(raw_url, headers=HEADERS, timeout=20)
-            print(f"[INFO] Прямий JSON {source_name} -> HTTP {resp.status_code}")
-            if resp.status_code != 200:
-                continue
-            payload = resp.json()
-            tq, tmq, upd = parse_generic_schedule_json(payload, today_date, tomorrow_date)
-            if tq or tmq:
-                print(f"[INFO] Успішно отримано графік із {source_name} (today={tq is not None}, tomorrow={tmq is not None})")
-                return tq, tmq, source_name, upd
+            resp = session.get(with_cache_buster(raw_url), headers=HEADERS, timeout=20)
+            cand.status = f"HTTP {resp.status_code}"
+            if resp.status_code == 200:
+                payload = resp.json()
+                tq, tmq, raw_upd = parse_generic_schedule_json(payload, today_date, tomorrow_date)
+                u_dt, u_lbl = parse_update_timestamp(raw_upd, now)
+                cand.today_queues = tq
+                cand.tomorrow_queues = tmq
+                cand.update_dt = u_dt
+                cand.update_label = u_lbl or raw_upd
+                if tq is not None:
+                    cand.today_update_dt = u_dt
+                    cand.today_update_label = cand.update_label
+                if tmq is not None:
+                    cand.tomorrow_update_dt = u_dt
+                    cand.tomorrow_update_label = cand.update_label
+                if tq is None and tmq is None:
+                    cand.status = f"HTTP 200 (немає даних за {today_date}/{tomorrow_date})"
         except Exception as exc:
-            print(f"[WARN] Помилка {source_name}: {exc}")
-    return None, None, "", None
+            cand.status = f"ПОМИЛКА ({type(exc).__name__}: {exc})"
+
+        log_source_candidate(cand)
+        results.append(cand)
+    return results
 
 
-def fetch_direct_images(session: requests.Session) -> list[dict[str, str]]:
+def fetch_direct_images(
+    session: requests.Session,
+    include_today: bool,
+    include_tomorrow: bool,
+) -> list[dict[str, str]]:
     found: list[dict[str, str]] = []
-    for title, img_url in DIRECT_IMAGE_CANDIDATES:
+    for day_kind, title, img_url in DIRECT_IMAGE_CANDIDATES:
+        if day_kind == "today" and not include_today:
+            continue
+        if day_kind == "tomorrow" and not include_tomorrow:
+            continue
         try:
-            r = session.head(img_url, headers=HEADERS, timeout=10, allow_redirects=True)
+            r = session.head(with_cache_buster(img_url), headers=HEADERS, timeout=10, allow_redirects=True)
             if r.status_code == 200:
                 found.append({"title": title, "url": img_url})
         except Exception:
@@ -574,83 +923,161 @@ def fetch_direct_images(session: requests.Session) -> list[dict[str, str]]:
 
 
 # ==============================================================================
-# ДЖЕРЕЛО 2 (РЕЗЕРВ): ПУБЛІЧНИЙ TELEGRAM-КАНАЛ ВОЛИНЬОБЛЕНЕРГО
+# ДЖЕРЕЛО 2: ПУБЛІЧНИЙ TELEGRAM-КАНАЛ ВОЛИНЬОБЛЕНЕРГО (PNG + ТЕКСТ)
 # ==============================================================================
 
-def fetch_from_telegram(
+def parse_telegram_text_schedule(msg_text: str) -> dict[str, list[int]] | None:
+    """
+    Суворий парсер текстових повідомлень ГПВ із Telegram:
+    розпізнає або явне повідомлення про скасування ГПВ на добу,
+    або явний перелік щонайменше 6 підчерг (1.1..6.2) із часовими інтервалами.
+    """
+    if not msg_text:
+        return None
+    low = msg_text.lower()
+    cancel_phrases = (
+        "застосовуватись не будуть",
+        "застосовуватися не будуть",
+        "відключень не планується",
+        "графіки погодинного відключення скасовано",
+    )
+    if any(p in low for p in cancel_phrases):
+        return empty_queues()
+
+    parsed = empty_queues()
+    matched_queues: set[str] = set()
+    for line in msg_text.splitlines():
+        q_match = re.match(r"^\s*(?:підчерга|черга|група)?\s*([1-6][._-][1-2])\s*[:\-–—]\s*(.+)$", line, flags=re.IGNORECASE)
+        if not q_match:
+            continue
+        q_code = normalize_queue_key(q_match.group(1))
+        if not q_code:
+            continue
+        rest = q_match.group(2)
+        intervals = re.findall(r"(\d{1,2})[:.](\d{2})\s*[-–—]\s*(\d{1,2})[:.](\d{2})", rest)
+        if intervals:
+            for sh, sm, eh, em in intervals:
+                apply_time_range(parsed[q_code], int(sh), int(sm), int(eh), int(em), 1)
+            matched_queues.add(q_code)
+        elif any(tok in rest.lower() for tok in ("без відключен", "не вимика", "світло буде")):
+            matched_queues.add(q_code)
+
+    return parsed if len(matched_queues) >= 6 else None
+
+
+def fetch_from_telegram_candidate(
     session: requests.Session,
     today_date: str,
     tomorrow_date: str,
-    current_year: int,
-) -> tuple[dict[str, list[int]] | None, dict[str, list[int]] | None, list[dict[str, str]]]:
-    today_q: dict[str, list[int]] | None = None
-    tomorrow_q: dict[str, list[int]] | None = None
-    images: list[dict[str, str]] = []
+    now: datetime,
+) -> SourceCandidate:
+    source_name = "Telegram (t.me/s/energy_volyn_official)"
+    cand = SourceCandidate(name=source_name, priority=10, status="не перевірено")
 
     try:
-        resp = session.get(TELEGRAM_PUBLIC_URL, headers=HEADERS, timeout=20)
-        print(f"[INFO] Telegram {TELEGRAM_PUBLIC_URL} -> HTTP {resp.status_code}")
+        resp = session.get(with_cache_buster(TELEGRAM_PUBLIC_URL), headers=HEADERS, timeout=20)
         if resp.status_code != 200:
-            return None, None, []
+            cand.status = f"HTTP {resp.status_code}"
+            log_source_candidate(cand)
+            return cand
 
         soup = BeautifulSoup(resp.text, "html.parser")
         messages = soup.select(".tgme_widget_message_wrap")
-
         schedule_keywords = ("гпв", "графік", "погодинн", "відключен", "підчерг", "черг")
 
-        for msg in reversed(messages[-15:]):
+        latest_post_dt: datetime | None = None
+        updates_found: list[tuple[datetime, str]] = []
+
+        for msg in reversed(messages[-20:]):
+            post_dt: datetime | None = None
+            time_el = msg.select_one("time[datetime]")
+            if time_el and time_el.get("datetime"):
+                try:
+                    post_dt = datetime.fromisoformat(time_el["datetime"].replace("Z", "+00:00")).astimezone(KYIV_TZ)
+                    if latest_post_dt is None or post_dt > latest_post_dt:
+                        latest_post_dt = post_dt
+                except Exception:
+                    post_dt = None
+
+            # Ігноруємо архівні пости старше 7 діб (захист від постів попередніх років без року в тексті)
+            if post_dt is not None and (now - post_dt) > timedelta(days=7):
+                continue
+
             text_el = msg.select_one(".tgme_widget_message_text")
             msg_text = text_el.get_text("\n", strip=True) if text_el else ""
             low_text = msg_text.lower()
 
-            # Ігноруємо звичайні новини/привітання без згадки графіка відключень
             if msg_text and not any(kw in low_text for kw in schedule_keywords):
                 continue
 
-            msg_date = extract_date_from_text(msg_text, default_year=current_year)
-            if not msg_date:
-                time_el = msg.select_one("time[datetime]")
-                if time_el and time_el.get("datetime"):
-                    try:
-                        dt = datetime.fromisoformat(time_el["datetime"].replace("Z", "+00:00")).astimezone(KYIV_TZ)
-                        if "завтра" in low_text:
-                            msg_date = (dt + timedelta(days=1)).strftime("%Y-%m-%d")
-                        elif "сьогодні" in low_text:
-                            msg_date = dt.strftime("%Y-%m-%d")
-                    except Exception:
-                        pass
+            ref_year = post_dt.year if post_dt else now.year
+            msg_date = extract_date_from_text(msg_text, default_year=ref_year)
+            if msg_date and post_dt and post_dt.month == 12 and msg_date.endswith("-01-01") and str(ref_year + 1) not in msg_text:
+                msg_date = f"{ref_year + 1}-01-01"
 
+            if not msg_date and post_dt:
+                if "завтра" in low_text:
+                    msg_date = (post_dt + timedelta(days=1)).strftime("%Y-%m-%d")
+                elif "сьогодні" in low_text:
+                    msg_date = post_dt.strftime("%Y-%m-%d")
+
+            if msg_date not in (today_date, tomorrow_date):
+                continue
+
+            post_cmp_dt = post_dt.replace(second=0, microsecond=0) if post_dt else None
+            post_lbl = post_cmp_dt.strftime("%d.%m.%Y %H:%M") if post_cmp_dt else None
+
+            day_parsed: dict[str, list[int]] | None = None
             photo_urls = re.findall(r"url\(['\"]?(https?://[^'\"\)]+)['\"]?\)", str(msg))
             for p_url in photo_urls:
                 if any(tok in p_url.lower() for tok in ("avatar", "emoji", "sticker")):
                     continue
                 try:
-                    img_r = session.get(p_url, headers=HEADERS, timeout=20)
+                    img_r = session.get(with_cache_buster(p_url), headers=HEADERS, timeout=20)
                     if img_r.status_code != 200 or len(img_r.content) < 15000:
                         continue
-                    parsed = parse_volyn_png_bytes(img_r.content)
-                    if not parsed:
+                    parsed_png = parse_volyn_png_bytes(img_r.content)
+                    if not parsed_png:
                         continue
-
-                    title = f"Telegram ГПВ ({msg_date or 'актуальний'})"
-                    images.append({"title": title, "url": p_url})
-
-                    # Приймаємо розпізнану картинку ТІЛЬКИ якщо її дата точно збігається!
-                    if msg_date == tomorrow_date and tomorrow_q is None:
-                        tomorrow_q = parsed
-                        print(f"[INFO] Telegram PNG -> підтверджено таблицю на ЗАВТРА ({msg_date})")
-                    elif msg_date == today_date and today_q is None:
-                        today_q = parsed
-                        print(f"[INFO] Telegram PNG -> підтверджено таблицю на СЬОГОДНІ ({msg_date})")
+                    day_parsed = parsed_png
+                    cand.images.append({"title": f"Telegram ГПВ ({msg_date})", "url": p_url})
+                    break
                 except Exception:
                     pass
 
-            if today_q and tomorrow_q:
-                break
-    except Exception as exc:
-        print(f"[WARN] Помилка Telegram: {exc}")
+            if day_parsed is None:
+                day_parsed = parse_telegram_text_schedule(msg_text)
 
-    return today_q, tomorrow_q, images[:4]
+            if day_parsed is not None:
+                if msg_date == today_date and cand.today_queues is None:
+                    cand.today_queues = day_parsed
+                    cand.today_update_dt = post_cmp_dt
+                    cand.today_update_label = post_lbl
+                    if post_cmp_dt and post_lbl:
+                        updates_found.append((post_cmp_dt, post_lbl))
+                elif msg_date == tomorrow_date and cand.tomorrow_queues is None:
+                    cand.tomorrow_queues = day_parsed
+                    cand.tomorrow_update_dt = post_cmp_dt
+                    cand.tomorrow_update_label = post_lbl
+                    if post_cmp_dt and post_lbl:
+                        updates_found.append((post_cmp_dt, post_lbl))
+
+            if cand.today_queues is not None and cand.tomorrow_queues is not None:
+                break
+
+        if updates_found:
+            updates_found.sort(key=lambda x: x[0])
+            cand.update_dt, cand.update_label = updates_found[-1]
+            cand.status = "HTTP 200"
+        else:
+            last_seen = f", останній пост {latest_post_dt.strftime('%d.%m.%Y')}" if latest_post_dt else ""
+            cand.status = f"HTTP 200 (немає актуальних постів ГПВ{last_seen})"
+        cand.images = cand.images[:4]
+    except Exception as exc:
+        cand.status = f"ПОМИЛКА ({type(exc).__name__}: {exc})"
+
+    log_source_candidate(cand)
+    return cand
 
 
 # ==============================================================================
@@ -674,13 +1101,6 @@ def payload_fingerprint(data: dict[str, Any]) -> str:
     }
     raw = json.dumps(core, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def summarize_hours(queues: dict[str, list[int]] | None) -> str:
-    if not queues:
-        return "немає"
-    parts = [f"{q}={sum(1 for x in queues.get(q, []) if x == 1) * 0.5:g}г" for q in ("1.1", "3.2", "5.1")]
-    return ", ".join(parts)
 
 
 
@@ -897,87 +1317,144 @@ def run_ios_notifications(
         )
 
 
+def _candidate_rank(cand: SourceCandidate, for_tomorrow: bool = False) -> tuple[int, float, int]:
+    dt = (cand.tomorrow_update_dt if for_tomorrow else cand.today_update_dt) or cand.update_dt
+    return (
+        1 if dt is not None else 0,
+        dt.timestamp() if dt is not None else 0.0,
+        cand.priority,
+    )
+
+
 def main() -> None:
     now = datetime.now(KYIV_TZ)
     today_date = now.strftime("%Y-%m-%d")
     tomorrow_date = (now + timedelta(days=1)).strftime("%Y-%m-%d")
-    print(f"[INFO] Запуск парсера v5: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
+    print(f"[INFO] Запуск парсера v6: {now.isoformat(timespec='seconds')} (сьогодні={today_date}, завтра={tomorrow_date})")
 
     existing = load_existing()
     session = requests.Session()
+
+    # Опитуємо УСІ доступні джерела без ранньої зупинки
+    official_cand = fetch_from_official_api(session, today_date, tomorrow_date, now)
+    json_cands = fetch_all_direct_json(session, today_date, tomorrow_date, now)
+    tg_cand = fetch_from_telegram_candidate(session, today_date, tomorrow_date, now)
+
+    all_candidates: list[SourceCandidate] = [official_cand, *json_cands, tg_cand]
 
     today_queues: dict[str, list[int]] | None = None
     tomorrow_queues: dict[str, list[int]] | None = None
     official_images: list[dict[str, str]] = []
     sources: list[str] = []
-    source_update: str | None = None
+    winning_updates: list[tuple[float, str]] = []
 
-    # 1. Прямі JSON-джерела (oldevnet/eos_ua, OE_OUTAGE_DATA, outage-data-ua) — без api.github.com!
-    gh_today, gh_tomorrow, gh_src, gh_upd = fetch_from_direct_json(session, today_date, tomorrow_date)
-    if gh_today is not None:
-        today_queues = gh_today
-        sources.append(gh_src)
-    if gh_tomorrow is not None:
-        tomorrow_queues = gh_tomorrow
-        if gh_src not in sources:
-            sources.append(gh_src)
-    if gh_upd:
-        source_update = gh_upd
-
-    # Офіційні картинки з eos_ua (якщо доступні)
-    direct_imgs = fetch_direct_images(session)
-    if direct_imgs:
-        official_images.extend(direct_imgs)
-
-    # 2. Резерв: Telegram Волиньобленерго (тільки якщо даних ще бракує або немає картинок)
-    if today_queues is None or not official_images:
-        tg_today, tg_tomorrow, tg_images = fetch_from_telegram(
-            session, today_date, tomorrow_date, now.year
+    valid_today = [c for c in all_candidates if c.today_queues is not None]
+    best_today: SourceCandidate | None = None
+    if valid_today:
+        best_today = max(valid_today, key=lambda c: _candidate_rank(c, for_tomorrow=False))
+        today_queues = best_today.today_queues
+        sources.append(best_today.name)
+        t_dt = best_today.today_update_dt or best_today.update_dt
+        t_lbl = best_today.today_update_label or best_today.update_label
+        if t_lbl:
+            winning_updates.append((t_dt.timestamp() if t_dt else 0.0, t_lbl))
+        print(
+            f"[WINNER] Сьогодні ({today_date}): перемогло найсвіжіше джерело «{best_today.name}» | "
+            f"update={t_lbl or 'невідомо'} | години=[{summarize_hours(today_queues)}]"
         )
-        if tg_images and not official_images:
-            official_images.extend(tg_images)
-        if tg_today is not None and today_queues is None:
-            today_queues = tg_today
-            sources.append("Telegram Волиньобленерго")
-        if tg_tomorrow is not None and tomorrow_queues is None:
-            tomorrow_queues = tg_tomorrow
-            if "Telegram Волиньобленерго" not in sources:
-                sources.append("Telegram Волиньобленерго")
+    else:
+        print(f"[WINNER] Сьогодні ({today_date}): жодне живе джерело не повернуло графік.")
 
-    # Кеш за ту саму дату, якщо всі джерела тимчасово недоступні
+    valid_tomorrow = [c for c in all_candidates if c.tomorrow_queues is not None]
+    best_tomorrow: SourceCandidate | None = None
+    if valid_tomorrow:
+        best_tomorrow = max(valid_tomorrow, key=lambda c: _candidate_rank(c, for_tomorrow=True))
+        tomorrow_queues = best_tomorrow.tomorrow_queues
+        if best_tomorrow.name not in sources:
+            sources.append(best_tomorrow.name)
+        tm_dt = best_tomorrow.tomorrow_update_dt or best_tomorrow.update_dt
+        tm_lbl = best_tomorrow.tomorrow_update_label or best_tomorrow.update_label
+        if tm_lbl:
+            winning_updates.append((tm_dt.timestamp() if tm_dt else 0.0, tm_lbl))
+        print(
+            f"[WINNER] Завтра ({tomorrow_date}): перемогло найсвіжіше джерело «{best_tomorrow.name}» | "
+            f"update={tm_lbl or 'невідомо'} | години=[{summarize_hours(tomorrow_queues)}]"
+        )
+    else:
+        print(f"[WINNER] Завтра ({tomorrow_date}): графік ще не опубліковано в жодному джерелі.")
+
+    source_update: str | None = None
+    if winning_updates:
+        winning_updates.sort(key=lambda x: x[0])
+        source_update = winning_updates[-1][1]
+
+    # Кеш за ту саму дату, якщо всі живі джерела тимчасово недоступні
     existing_days = (existing or {}).get("days", {})
     if today_queues is None:
         prev_today = existing_days.get("today", {})
         if prev_today.get("date") == today_date and prev_today.get("available"):
             today_queues = prev_today.get("queues")
+            print(f"[INFO] Використано локальний кеш за сьогодні ({today_date}).")
         elif (
             existing_days.get("tomorrow", {}).get("date") == today_date
             and existing_days.get("tomorrow", {}).get("available")
         ):
             today_queues = existing_days["tomorrow"].get("queues")
+            print(f"[INFO] Перенесено вчорашній кеш завтрашнього дня на сьогодні ({today_date}).")
 
     if tomorrow_queues is None:
         prev_tomorrow = existing_days.get("tomorrow", {})
         if prev_tomorrow.get("date") == tomorrow_date and prev_tomorrow.get("available"):
             tomorrow_queues = prev_tomorrow.get("queues")
-
-    if not official_images and existing:
-        official_images = existing.get("official_images", [])
-
-    print(f"[INFO] Підсумок: сьогодні=[{summarize_hours(today_queues)}], завтра=[{summarize_hours(tomorrow_queues)}], картинок={len(official_images)}")
+            print(f"[INFO] Використано локальний кеш за завтра ({tomorrow_date}).")
 
     if today_queues is not None:
         status_msg = "Дані актуальні"
         if source_update:
             status_msg = f"Оновлено: {source_update}"
+        elif existing and isinstance(existing.get("status_message"), str) and existing["status_message"].startswith("Оновлено:"):
+            status_msg = existing["status_message"]
     else:
         status_msg = "Очікується публікація графіка Волиньобленерго"
+
+    # Вибір офіційних зображень: пріоритет оригінальним PNG з api-voe-poweron.inneti.net
+    if official_cand.images:
+        official_images.extend(official_cand.images)
+    elif tg_cand.images:
+        official_images.extend(tg_cand.images)
+    else:
+        prev_imgs = (existing or {}).get("official_images", [])
+        if (
+            existing
+            and existing_days.get("today", {}).get("date") == today_date
+            and existing.get("status_message") == status_msg
+            and any(OFFICIAL_API_BASE_URL in str(im.get("url", "")) for im in prev_imgs if isinstance(im, dict))
+        ):
+            official_images = list(prev_imgs)
+        else:
+            direct_imgs = fetch_direct_images(
+                session,
+                include_today=today_queues is not None,
+                include_tomorrow=tomorrow_queues is not None,
+            )
+            if direct_imgs:
+                official_images.extend(direct_imgs)
+
+    if not official_images and existing:
+        official_images = existing.get("official_images", [])
+
+    print(
+        f"[INFO] Підсумок: сьогодні=[{summarize_hours(today_queues)}], "
+        f"завтра=[{summarize_hours(tomorrow_queues)}], картинок={len(official_images)}"
+    )
 
     result: dict[str, Any] = {
         "region": "Волинська область",
         "operator": "ПрАТ «Волиньобленерго»",
         "source_url": OFFICIAL_PAGE_DISPLAY_URL,
-        "data_source": " + ".join(dict.fromkeys(sources)) if sources else "energy.volyn.ua",
+        "data_source": " + ".join(dict.fromkeys(sources)) if sources else (
+            (existing or {}).get("data_source") or "energy.volyn.ua"
+        ),
         "updated_at": now.isoformat(timespec="seconds"),
         "status_message": status_msg,
         "official_images": official_images[:4],

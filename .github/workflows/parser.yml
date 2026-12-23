@@ -9,6 +9,10 @@ on:
     paths:
       - 'parser/**'
 
+concurrency:
+  group: update-volyn-schedule
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -36,9 +40,18 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --quiet data/schedule.json; then
-            git add data/schedule.json
-            git commit -m "chore: оновлено графік відключень Волиньобленерго"
-            git push
+            cp data/schedule.json /tmp/schedule.json.fresh
+            git checkout -- data/schedule.json
+            git pull --rebase --autostash origin main
+            cp /tmp/schedule.json.fresh data/schedule.json
+            if ! git diff --quiet data/schedule.json; then
+              git add data/schedule.json
+              git commit -m "chore: оновлено графік відключень Волиньобленерго"
+              git pull --rebase --autostash origin main
+              git push
+            else
+              echo "Графік вже оновлено паралельним запуском — коміт не потрібен."
+            fi
           else
             echo "Графік не змінився — коміт не потрібен."
           fi
