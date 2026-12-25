@@ -2,16 +2,12 @@
   "region": "Волинська область",
   "operator": "ПрАТ «Волиньобленерго»",
   "source_url": "https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/hrafik-vidkliuchen/#gsc.tab=0",
-  "data_source": "Baskerville42/outage-data-ua (data/volyn.json) + Волиньобленерго API (api-voe-poweron.inneti.net)",
-  "updated_at": "2026-12-25T21:31:15+02:00",
-  "status_message": "Оновлено: 25.12.2026 21:21",
+  "data_source": "oldevnet/eos_ua (data/Volynoblenerho.json)",
+  "updated_at": "2026-12-26T00:01:27+02:00",
+  "status_message": "Оновлено: 26.12.2026 00:01",
   "official_images": [
     {
       "title": "Офіційний графік (Сьогодні)",
-      "url": "https://api-voe-poweron.inneti.net/media/2026/12/6b2d5be99d707_GPV.png"
-    },
-    {
-      "title": "Офіційний графік (Завтра)",
       "url": "https://api-voe-poweron.inneti.net/media/2026/12/6b2ec25431b8f_GPV.png"
     }
   ],
@@ -31,7 +27,7 @@
   ],
   "days": {
     "today": {
-      "date": "2026-12-25",
+      "date": "2026-12-26",
       "label": "Сьогодні",
       "available": true,
       "queues": {
@@ -638,9 +634,9 @@
       }
     },
     "tomorrow": {
-      "date": "2026-12-26",
+      "date": "2026-12-27",
       "label": "Завтра",
-      "available": true,
+      "available": false,
       "queues": {
         "1.1": [
           0,
