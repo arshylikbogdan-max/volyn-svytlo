@@ -2,9 +2,9 @@
   "region": "Волинська область",
   "operator": "ПрАТ «Волиньобленерго»",
   "source_url": "https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/hrafik-vidkliuchen/#gsc.tab=0",
-  "data_source": "oldevnet/eos_ua (data/Volynoblenerho.json)",
-  "updated_at": "2026-12-28T15:31:19+02:00",
-  "status_message": "Оновлено: 28.12.2026 15:01",
+  "data_source": "Baskerville42/outage-data-ua (data/volyn.json)",
+  "updated_at": "2026-12-28T15:40:56+02:00",
+  "status_message": "Оновлено: 28.12.2026 15:02",
   "official_images": [
     {
       "title": "Офіційний графік (Сьогодні)",
