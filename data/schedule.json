@@ -3,12 +3,12 @@
   "operator": "ПрАТ «Волиньобленерго»",
   "source_url": "https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/hrafik-vidkliuchen/#gsc.tab=0",
   "data_source": "Волиньобленерго API (api-voe-poweron.inneti.net)",
-  "updated_at": "2026-12-29T16:20:56+02:00",
-  "status_message": "Оновлено: 29.12.2026 16:16",
+  "updated_at": "2026-12-29T16:51:02+02:00",
+  "status_message": "Оновлено: 29.12.2026 16:47",
   "official_images": [
     {
       "title": "Офіційний графік (Сьогодні)",
-      "url": "https://api-voe-poweron.inneti.net/media/2026/12/6b33c0c646515_GPV.png"
+      "url": "https://api-voe-poweron.inneti.net/media/2026/12/6b33c7f7dc9dd_GPV.png"
     }
   ],
   "subqueues": [
@@ -66,7 +66,7 @@
           0,
           0,
           0,
-          1,
+          0,
           1,
           1,
           1,
@@ -116,7 +116,7 @@
           0,
           0,
           0,
-          1,
+          0,
           1,
           1,
           1,
@@ -166,7 +166,7 @@
           0,
           0,
           0,
-          1,
+          0,
           1,
           1,
           1,
@@ -216,7 +216,7 @@
           0,
           0,
           0,
-          1,
+          0,
           1,
           1,
           1,
